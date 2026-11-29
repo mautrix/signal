@@ -655,11 +655,13 @@ func (s *SignalClient) refreshGhostAvatarAfterFailure(ctx context.Context, conta
 	} else if info != nil {
 		ghost.UpdateInfo(ctx, info)
 	}
+	cachedErrAt, cachedErr := s.Client.CachedProfileError(contactID)
 	log.Info().
 		Bool("info_returned", info != nil).
 		Bool("avatar_changed", ghost.AvatarID != makeAvatarPathID(avatarPath)).
 		Bool("ghost_has_avatar", ghost.AvatarID != "").
-		AnErr("cached_profile_error", s.Client.CachedProfileError(contactID)).
+		AnErr("cached_profile_error", cachedErr).
+		Time("cached_profile_error_at", cachedErrAt).
 		Time("profile_fetched_at", ghost.Metadata.(*signalid.GhostMetadata).ProfileFetchedAt.Time).
 		Msg("Refreshed ghost info after avatar download failure")
 }

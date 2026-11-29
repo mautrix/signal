@@ -143,13 +143,13 @@ func (cli *Client) IsProfileStale(signalID uuid.UUID, refreshAfter time.Duration
 	return !ok || time.Since(lastFetched) >= refreshAfter
 }
 
-func (cli *Client) CachedProfileError(signalID uuid.UUID) error {
+func (cli *Client) CachedProfileError(signalID uuid.UUID) (time.Time, error) {
 	cli.ProfileCache.lock.RLock()
 	defer cli.ProfileCache.lock.RUnlock()
 	if err, ok := cli.ProfileCache.errors[signalID.String()]; ok {
-		return *err
+		return cli.ProfileCache.lastFetched[signalID.String()], *err
 	}
-	return nil
+	return time.Time{}, nil
 }
 
 func (cli *Client) storeProfileKey(ctx context.Context, signalID uuid.UUID, profileKey libsignalgo.ProfileKey) error {
