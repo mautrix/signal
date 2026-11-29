@@ -27,7 +27,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
@@ -594,17 +593,7 @@ func encryptBlobIntoGroupProperty(groupSecretParams libsignalgo.GroupSecretParam
 }
 
 func cleanupStringProperty(property string) string {
-	// strip non-printable characters from the string
-	property = strings.Map(cleanupStringMapping, property)
-	// strip \n and \t from start and end of the property if it exists
-	return strings.TrimSpace(property)
-}
-
-func cleanupStringMapping(r rune) rune {
-	if unicode.IsGraphic(r) {
-		return r
-	}
-	return -1
+	return strings.TrimSpace(strings.ReplaceAll(property, "\x00", ""))
 }
 
 func decryptGroupAvatar(encryptedAvatar []byte, groupMasterKey types.SerializedGroupMasterKey) ([]byte, error) {
