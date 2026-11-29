@@ -640,18 +640,28 @@ func (s *SignalClient) refreshGhostAvatarAfterFailure(ctx context.Context, conta
 	if err != nil {
 		log.Err(err).Msg("Failed to get ghost to refresh avatar")
 		return
-	} else if ghost == nil || ghost.AvatarID != makeAvatarPathID(avatarPath) {
+	} else if ghost == nil {
+		return
+	} else if ghost.AvatarID != makeAvatarPathID(avatarPath) {
+		log.Info().
+			Bool("ghost_has_avatar", ghost.AvatarID != "").
+			Msg("Not refreshing ghost after avatar download failure, ghost avatar already changed")
 		return
 	}
 	info, err := s.GetUserInfoWithRefreshAfter(ctx, ghost, avatarFailureProfileRefreshAfter)
 	if err != nil {
 		log.Err(err).Msg("Failed to refresh profile after avatar download failure")
+		return
 	} else if info != nil {
 		ghost.UpdateInfo(ctx, info)
-		log.Debug().
-			Bool("avatar_changed", ghost.AvatarID != makeAvatarPathID(avatarPath)).
-			Msg("Refreshed ghost info after avatar download failure")
 	}
+	log.Info().
+		Bool("info_returned", info != nil).
+		Bool("avatar_changed", ghost.AvatarID != makeAvatarPathID(avatarPath)).
+		Bool("ghost_has_avatar", ghost.AvatarID != "").
+		AnErr("cached_profile_error", s.Client.CachedProfileError(contactID)).
+		Time("profile_fetched_at", ghost.Metadata.(*signalid.GhostMetadata).ProfileFetchedAt.Time).
+		Msg("Refreshed ghost info after avatar download failure")
 }
 
 func makeAvatarPathID(avatarPath string) networkid.AvatarID {
