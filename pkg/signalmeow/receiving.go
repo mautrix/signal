@@ -366,7 +366,7 @@ func (cli *Client) incomingAPIMessageHandler(ctx context.Context, req *signalpb.
 	ctx = log.WithContext(ctx)
 	destinationServiceID, _ := ParseStringOrBinaryServiceID(envelope.GetDestinationServiceId(), envelope.GetDestinationServiceIdBinary())
 	sourceServiceID, _ := ParseStringOrBinaryServiceID(envelope.GetSourceServiceId(), envelope.GetSourceServiceIdBinary())
-	log.Debug().
+	log.Trace().
 		Str("destination_service_id", envelope.GetDestinationServiceId()).
 		Str("source_service_id", envelope.GetSourceServiceId()).
 		Hex("destination_service_id_bytes", envelope.GetDestinationServiceIdBinary()).
@@ -541,7 +541,7 @@ func (cli *Client) handleDecryptedResult(
 		Logger()
 	log = &newLog
 	ctx = log.WithContext(ctx)
-	logEvt := log.Debug()
+	logEvt := log.Trace()
 	if result.CiphertextHash != nil {
 		logEvt = logEvt.Hex("ciphertext_hash", result.CiphertextHash[:])
 	}
