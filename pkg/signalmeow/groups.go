@@ -27,7 +27,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
@@ -594,17 +593,7 @@ func encryptBlobIntoGroupProperty(groupSecretParams libsignalgo.GroupSecretParam
 }
 
 func cleanupStringProperty(property string) string {
-	// strip non-printable characters from the string
-	property = strings.Map(cleanupStringMapping, property)
-	// strip \n and \t from start and end of the property if it exists
-	return strings.TrimSpace(property)
-}
-
-func cleanupStringMapping(r rune) rune {
-	if unicode.IsGraphic(r) {
-		return r
-	}
-	return -1
+	return strings.TrimSpace(strings.ReplaceAll(property, "\x00", ""))
 }
 
 func decryptGroupAvatar(encryptedAvatar []byte, groupMasterKey types.SerializedGroupMasterKey) ([]byte, error) {
@@ -639,7 +628,11 @@ func (cli *Client) fetchGroupByID(ctx context.Context, gid types.GroupIdentifier
 	if groupMasterKey == "" {
 		return nil, fmt.Errorf("%w for %s", ErrGroupMasterKeyNotFound, gid)
 	}
-	return cli.fetchGroupWithMasterKey(ctx, groupMasterKey)
+	group, err := cli.fetchGroupWithMasterKey(ctx, groupMasterKey)
+	if errors.Is(err, AuthorizationFailedError) || errors.Is(err, NotFoundError) {
+		cli.GroupCache.Delete(gid)
+	}
+	return group, err
 }
 
 func (cli *Client) fetchGroupWithMasterKey(ctx context.Context, groupMasterKey types.SerializedGroupMasterKey) (*Group, error) {
@@ -658,7 +651,13 @@ func (cli *Client) fetchGroupWithMasterKey(ctx context.Context, groupMasterKey t
 	if err != nil {
 		return nil, err
 	}
-	if response.StatusCode != 200 {
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusForbidden:
+		return nil, AuthorizationFailedError
+	case http.StatusNotFound:
+		return nil, NotFoundError
+	default:
 		return nil, fmt.Errorf("unexpected response status: %d", response.StatusCode)
 	}
 	return cli.parseGroupResponse(ctx, response, groupMasterKey)
@@ -686,13 +685,13 @@ func (cli *Client) parseGroupResponse(ctx context.Context, response *http.Respon
 
 	// Store the profile keys in case they're new
 	for _, member := range group.Members {
-		err = cli.Store.RecipientStore.StoreProfileKey(ctx, member.ACI, member.ProfileKey)
+		err = cli.storeProfileKey(ctx, member.ACI, member.ProfileKey)
 		if err != nil {
 			return nil, fmt.Errorf("failed to store profile key: %w", err)
 		}
 	}
 	for _, requestingMember := range group.RequestingMembers {
-		err = cli.Store.RecipientStore.StoreProfileKey(ctx, requestingMember.ACI, requestingMember.ProfileKey)
+		err = cli.storeProfileKey(ctx, requestingMember.ACI, requestingMember.ProfileKey)
 		if err != nil {
 			return nil, fmt.Errorf("failed to store profile key: %w", err)
 		}
@@ -856,7 +855,7 @@ func (cli *Client) decryptGroupChange(ctx context.Context, encryptedGroupChange 
 			GroupMember:        *decryptedMember,
 			JoinFromInviteLink: addMember.JoinFromInviteLink,
 		})
-		err = cli.Store.RecipientStore.StoreProfileKey(ctx, decryptedMember.ACI, decryptedMember.ProfileKey)
+		err = cli.storeProfileKey(ctx, decryptedMember.ACI, decryptedMember.ProfileKey)
 		if err != nil {
 			log.Err(err).Msg("failed to store profile key")
 			return nil, err
@@ -910,7 +909,7 @@ func (cli *Client) decryptGroupChange(ctx context.Context, encryptedGroupChange 
 			ACI:        *aci,
 			ProfileKey: *profileKey,
 		})
-		err = cli.Store.RecipientStore.StoreProfileKey(ctx, *aci, *profileKey)
+		err = cli.storeProfileKey(ctx, *aci, *profileKey)
 		if err != nil {
 			log.Err(err).Msg("failed to store profile key")
 			return nil, err
@@ -955,7 +954,7 @@ func (cli *Client) decryptGroupChange(ctx context.Context, encryptedGroupChange 
 			ACI:        *aci,
 			ProfileKey: *profileKey,
 		})
-		err = cli.Store.RecipientStore.StoreProfileKey(ctx, *aci, *profileKey)
+		err = cli.storeProfileKey(ctx, *aci, *profileKey)
 		if err != nil {
 			log.Err(err).Msg("failed to store profile key")
 			return nil, err
@@ -985,7 +984,7 @@ func (cli *Client) decryptGroupChange(ctx context.Context, encryptedGroupChange 
 			ProfileKey: *profileKey,
 			PNI:        pniServiceID.UUID,
 		})
-		err = cli.Store.RecipientStore.StoreProfileKey(ctx, *aci, *profileKey)
+		err = cli.storeProfileKey(ctx, *aci, *profileKey)
 		if err != nil {
 			log.Err(err).Msg("failed to store profile key")
 			return nil, err
@@ -1001,7 +1000,7 @@ func (cli *Client) decryptGroupChange(ctx context.Context, encryptedGroupChange 
 			return nil, err
 		}
 		decryptedGroupChange.AddRequestingMembers = append(decryptedGroupChange.AddRequestingMembers, decryptedRequestingMember)
-		err = cli.Store.RecipientStore.StoreProfileKey(ctx, decryptedRequestingMember.ACI, decryptedRequestingMember.ProfileKey)
+		err = cli.storeProfileKey(ctx, decryptedRequestingMember.ACI, decryptedRequestingMember.ProfileKey)
 		if err != nil {
 			log.Err(err).Msg("failed to store profile key")
 			return nil, err

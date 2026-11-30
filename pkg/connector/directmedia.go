@@ -48,7 +48,7 @@ func (s *SignalConnector) Download(ctx context.Context, mediaID networkid.MediaI
 					ctx, info.CDNID, info.CDNKey, info.CDNNumber, info.Key, info.Digest, info.PlaintextDigest, info.Size, w,
 				)
 				if err != nil {
-					return nil, err
+					return nil, wrapDirectMediaError(err)
 				}
 				return &mediaproxy.FileMeta{}, nil
 			},
@@ -107,6 +107,9 @@ func (s *SignalConnector) Download(ctx context.Context, mediaID networkid.MediaI
 		rawDataResp, err = client.Client.DownloadUserAvatar(ctx, info.ProfileAvatarPath, *profileKey)
 		if err != nil {
 			log.Err(err).Msg("Direct download failed")
+			if isProfileAvatarGoneError(err) {
+				go client.refreshGhostAvatarAfterFailure(log.WithContext(s.Bridge.BackgroundCtx), info.ContactID, info.ProfileAvatarPath)
+			}
 			return nil, wrapDirectMediaError(err)
 		}
 	case *signalid.DirectMediaSticker:

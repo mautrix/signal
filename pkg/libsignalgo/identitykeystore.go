@@ -25,6 +25,7 @@ extern int signal_get_local_registration_id_callback(void *store_ctx, uint32_t *
 extern int signal_save_identity_key_callback(void *store_ctx, uint8_t *out, SignalMutPointerProtocolAddress address, SignalMutPointerPublicKey public_key);
 extern int signal_get_identity_key_callback(void *store_ctx, SignalMutPointerPublicKey *public_keyp, SignalMutPointerProtocolAddress address);
 extern int signal_is_trusted_identity_callback(void *store_ctx, bool *out, SignalMutPointerProtocolAddress address, SignalMutPointerPublicKey public_key, uint32_t direction);
+extern int signal_record_received_identity_callback(void *store_ctx, SignalMutPointerProtocolAddress address, SignalMutPointerPublicKey public_key);
 extern void signal_destroy_identity_key_store_callback(void *store_ctx);
 */
 import "C"
@@ -46,6 +47,7 @@ type IdentityKeyStore interface {
 	SaveIdentityKey(ctx context.Context, theirServiceID ServiceID, identityKey *IdentityKey) (bool, error)
 	GetIdentityKey(ctx context.Context, theirServiceID ServiceID) (*IdentityKey, error)
 	IsTrustedIdentity(ctx context.Context, theirServiceID ServiceID, identityKey *IdentityKey, direction SignalDirection) (bool, error)
+	RecordReceivedIdentity(ctx context.Context, theirServiceID ServiceID, identityKey *IdentityKey) error
 }
 
 //export signal_get_identity_key_pair_callback
@@ -148,6 +150,19 @@ func signal_is_trusted_identity_callback(storeCtx unsafe.Pointer, out *C.bool, a
 	})
 }
 
+//export signal_record_received_identity_callback
+func signal_record_received_identity_callback(storeCtx unsafe.Pointer, address C.SignalMutPointerProtocolAddress, public_key C.SignalMutPointerPublicKey) C.int {
+	return wrapStoreCallback(storeCtx, func(store IdentityKeyStore, ctx context.Context) error {
+		addr := wrapAddress(address.raw)
+		pub := wrapPublicKey(public_key.raw)
+		theirServiceID, err := addr.NameServiceID()
+		if err != nil {
+			return err
+		}
+		return store.RecordReceivedIdentity(ctx, theirServiceID, &IdentityKey{pub})
+	})
+}
+
 //export signal_destroy_identity_key_store_callback
 func signal_destroy_identity_key_store_callback(storeCtx unsafe.Pointer) {
 	// No-op: Go's garbage collector handles cleanup
@@ -155,12 +170,13 @@ func signal_destroy_identity_key_store_callback(storeCtx unsafe.Pointer) {
 
 func (ctx *CallbackContext) wrapIdentityKeyStore(store IdentityKeyStore) C.SignalConstPointerFfiIdentityKeyStoreStruct {
 	return C.SignalConstPointerFfiIdentityKeyStoreStruct{&C.SignalIdentityKeyStore{
-		ctx:                         wrapStore(ctx, store),
-		get_local_identity_key_pair: C.SignalFfiIdentityKeyStoreGetLocalIdentityKeyPair(C.signal_get_identity_key_pair_callback),
-		get_local_registration_id:   C.SignalFfiIdentityKeyStoreGetLocalRegistrationId(C.signal_get_local_registration_id_callback),
-		get_identity_key:            C.SignalFfiIdentityKeyStoreGetIdentityKey(C.signal_get_identity_key_callback),
-		save_identity_key:           C.SignalFfiIdentityKeyStoreSaveIdentityKey(C.signal_save_identity_key_callback),
-		is_trusted_identity:         C.SignalFfiIdentityKeyStoreIsTrustedIdentity(C.signal_is_trusted_identity_callback),
-		destroy:                     C.SignalFfiIdentityKeyStoreDestroy(C.signal_destroy_identity_key_store_callback),
+		ctx:                          wrapStore(ctx, store),
+		get_local_identity_key_pair:  C.SignalFfiIdentityKeyStoreGetLocalIdentityKeyPair(C.signal_get_identity_key_pair_callback),
+		get_local_registration_id:    C.SignalFfiIdentityKeyStoreGetLocalRegistrationId(C.signal_get_local_registration_id_callback),
+		get_identity_key:             C.SignalFfiIdentityKeyStoreGetIdentityKey(C.signal_get_identity_key_callback),
+		save_identity_key:            C.SignalFfiIdentityKeyStoreSaveIdentityKey(C.signal_save_identity_key_callback),
+		is_trusted_identity:          C.SignalFfiIdentityKeyStoreIsTrustedIdentity(C.signal_is_trusted_identity_callback),
+		record_received_identity_key: C.SignalFfiIdentityKeyStoreRecordReceivedIdentityKey(C.signal_record_received_identity_callback),
+		destroy:                      C.SignalFfiIdentityKeyStoreDestroy(C.signal_destroy_identity_key_store_callback),
 	}}
 }

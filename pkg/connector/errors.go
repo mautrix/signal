@@ -77,6 +77,12 @@ var (
 				WithStatus(event.MessageStatusFail).
 				WithIsCertain(true).
 				WithSendNotice(true)
+	errAnnouncementsOnly = bridgev2.WrapErrorInStatus(errors.New("only admins can send messages in this group")).
+				WithErrorAsMessage().
+				WithErrorReason(event.MessageStatusNoPermission).
+				WithStatus(event.MessageStatusFail).
+				WithIsCertain(true).
+				WithSendNotice(true)
 	errInviteToDM = bridgev2.WrapErrorInStatus(errors.New("can't invite more users to Signal DMs")).
 			WithErrorAsMessage().
 			WithErrorReason(event.MessageStatusUnsupported).
@@ -156,6 +162,9 @@ func wrapRespError(err error) error {
 }
 
 func wrapDirectMediaError(err error) error {
+	if errors.Is(err, signalmeow.ErrAttachmentNotFound) {
+		return mautrix.MNotFound.WithMessage("Attachment no longer available on Signal")
+	}
 	var statusErr web.HTTPStatusError
 	if !errors.As(err, &statusErr) {
 		return err
@@ -170,6 +179,14 @@ func wrapDirectMediaError(err error) error {
 	default:
 		return mautrix.MUnknown.WithMessage("Unexpected response from Signal").WithStatus(http.StatusBadGateway).WithCanRetry(true)
 	}
+}
+
+func isProfileAvatarGoneError(err error) bool {
+	var statusErr web.HTTPStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode == http.StatusForbidden || statusErr.StatusCode == http.StatusNotFound
+	}
+	return errors.Is(err, signalmeow.ErrAvatarDecryptFailed)
 }
 
 func connectionErrorState(err error) status.BridgeState {
