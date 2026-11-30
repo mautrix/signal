@@ -143,6 +143,10 @@ func (n *noopStore) IsTrustedIdentity(ctx context.Context, theirServiceID libsig
 	return true, n.Error
 }
 
+func (n *noopStore) RecordReceivedIdentity(ctx context.Context, theirServiceID libsignalgo.ServiceID, identityKey *libsignalgo.IdentityKey) error {
+	return n.Error
+}
+
 func (n *noopStore) GetIdentityKeyPair(ctx context.Context) (*libsignalgo.IdentityKeyPair, error) {
 	return nil, n.Error
 }

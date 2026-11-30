@@ -22,6 +22,7 @@ package libsignalgo
 import "C"
 import "unsafe"
 
+type fixedArray10 [10]byte
 type fixedArray15 [15]byte
 type fixedArray16 [16]byte
 type fixedArray17 [17]byte
@@ -37,6 +38,14 @@ type fixedArray329 [329]byte
 type fixedArray409 [409]byte
 type fixedArray473 [473]byte
 type fixedArray497 [497]byte
+
+func (a *fixedArray10) cFixedArray() *C.SignalType_FixedArray10_uint8_t {
+	return (*C.SignalType_FixedArray10_uint8_t)(unsafe.Pointer(a))
+}
+
+func (a *fixedArray10) cConstFixedArray() C.SignalType_ConstPointer_FixedArray10_uint8_t {
+	return (C.SignalType_ConstPointer_FixedArray10_uint8_t)(unsafe.Pointer(a))
+}
 
 func (a *fixedArray15) cFixedArray() *C.SignalType_FixedArray15_uint8_t {
 	return (*C.SignalType_FixedArray15_uint8_t)(unsafe.Pointer(a))
