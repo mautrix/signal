@@ -898,12 +898,16 @@ func (s *SignalClient) handleSignalACIFound(evt *events.ACIFound) {
 
 func (s *SignalClient) handleSignalContactList(evt *events.ContactList) {
 	log := s.UserLogin.Log.With().Str("action", "handle contact list").Logger()
+	if !evt.IsFromDB && s.Main.Bridge.Background {
+		log.Debug().Int("contact_count", len(evt.Contacts)).Msg("Ignoring contact list in background mode")
+		return
+	}
 	ctx := log.WithContext(s.Main.Bridge.BackgroundCtx)
 	for _, contact := range evt.Contacts {
 		if contact.ACI == uuid.Nil {
 			continue
 		}
-		if !evt.IsFromDB && contact.ACI == s.Client.Store.ACI {
+		if !evt.IsFromDB {
 			fullContact, err := s.Client.ContactByACI(ctx, contact.ACI)
 			if err != nil {
 				log.Err(err).Msg("Failed to get full contact info from store")
@@ -925,8 +929,6 @@ func (s *SignalClient) handleSignalContactList(evt *events.ContactList) {
 		ghost.UpdateInfo(ctx, userInfo)
 		if contact.ACI == s.Client.Store.ACI {
 			s.updateRemoteProfile(ctx, true)
-		} else if !evt.IsFromDB && s.Client.IsProfileStale(contact.ACI, signalmeow.DefaultProfileRefreshAfter) {
-			s.queueProfileRefresh(contact.ACI)
 		}
 		portal, err := s.Main.Bridge.GetExistingPortalByKey(ctx, s.makeDMPortalKey(libsignalgo.NewACIServiceID(contact.ACI)))
 		if err != nil {
