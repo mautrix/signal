@@ -27,6 +27,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 	"go.mau.fi/util/l10n"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/status"
@@ -82,14 +83,16 @@ const (
 var (
 	ErrLoginTimedOut               = bridgev2.ErrLoginTimedOut.WithMessage("The QR code wasn't scanned in time, please start a new login")
 	ErrDeviceLinkMissingCapability = bridgev2.RespError{
-		ErrCode:    "FI.MAU.SIGNAL.DEVICE_LINK_MISSING_CAPABILITY",
-		Err:        "Signal rejected linking because the bridge is missing a capability required by your account's other devices. Please try again later",
-		StatusCode: http.StatusConflict,
+		ErrCode:        "FI.MAU.SIGNAL.DEVICE_LINK_MISSING_CAPABILITY",
+		Err:            "Signal rejected linking because the bridge is missing a capability required by your account's other devices. Please try again later",
+		StatusCode:     http.StatusConflict,
+		LoginErrorKind: mautrix.LoginErrorKindUnsupported,
 	}
 	ErrDeviceLimitReached = bridgev2.RespError{
-		ErrCode:    "FI.MAU.SIGNAL.DEVICE_LIMIT_REACHED",
-		Err:        "Your Signal account already has the maximum number of linked devices. Remove one in the Signal app and try again",
-		StatusCode: http.StatusBadRequest,
+		ErrCode:        "FI.MAU.SIGNAL.DEVICE_LIMIT_REACHED",
+		Err:            "Your Signal account already has the maximum number of linked devices. Remove one in the Signal app and try again",
+		StatusCode:     http.StatusBadRequest,
+		LoginErrorKind: mautrix.LoginErrorKindUserAccount,
 	}
 	ErrDeviceLinkCodeInvalid = bridgev2.RespError{
 		ErrCode:    "FI.MAU.SIGNAL.DEVICE_LINK_CODE_INVALID",
@@ -97,9 +100,10 @@ var (
 		StatusCode: http.StatusForbidden,
 	}
 	ErrDeviceLinkRateLimited = bridgev2.RespError{
-		ErrCode:    "FI.MAU.SIGNAL.DEVICE_LINK_RATE_LIMITED",
-		Err:        "Signal rate-limited the linking attempt, please wait a few minutes and try again",
-		StatusCode: http.StatusBadRequest,
+		ErrCode:        "FI.MAU.SIGNAL.DEVICE_LINK_RATE_LIMITED",
+		Err:            "Signal rate-limited the linking attempt, please wait a few minutes and try again",
+		StatusCode:     http.StatusBadRequest,
+		LoginErrorKind: mautrix.LoginErrorKindRemoteLimit,
 	}
 	ErrDeviceLinkRejected = bridgev2.RespError{
 		ErrCode:    "FI.MAU.SIGNAL.DEVICE_LINK_REJECTED",
