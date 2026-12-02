@@ -182,6 +182,19 @@ func (qr *QRLogin) Wait(ctx context.Context) (*bridgev2.LoginStep, error) {
 
 	select {
 	case resp := <-qr.ProvChan:
+		if resp.State == signalmeow.StateProvisioningProcessingResponse {
+			resp.AllowContinue()
+			// The phone scanned the code, wait for the finish without the QR refresh timer
+			select {
+			case resp = <-qr.ProvChan:
+			case <-ctx.Done():
+				qr.cancelChan()
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					return nil, ErrLoginTimedOut
+				}
+				return nil, bridgev2.ErrLoginCancelled
+			}
+		}
 		if resp.Err != nil {
 			qr.cancelChan()
 			return nil, wrapProvisioningError(resp.Err)
