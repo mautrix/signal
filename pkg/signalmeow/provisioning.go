@@ -469,6 +469,9 @@ func confirmDevice(
 		"aciPqLastResortPreKey": aciPQLastResortPreKeyJSON,
 	}
 	if hasE164 {
+		if pniSignedPreKey == nil || pniPQLastResortPreKey == nil {
+			panic(fmt.Errorf("pni keys are nil while hasE164 is true"))
+		}
 		accountAttributes["pniRegistrationId"] = pniRegistrationID
 		data["pniSignedPreKey"], err = SignedPreKeyToJSON(pniSignedPreKey)
 		if err != nil {
