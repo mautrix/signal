@@ -898,6 +898,10 @@ func (s *SignalClient) handleSignalACIFound(evt *events.ACIFound) {
 
 func (s *SignalClient) handleSignalContactList(evt *events.ContactList) {
 	log := s.UserLogin.Log.With().Str("action", "handle contact list").Logger()
+	if !evt.IsFromDB && s.Main.Bridge.Background {
+		log.Debug().Int("contact_count", len(evt.Contacts)).Msg("Ignoring contact list in background mode")
+		return
+	}
 	ctx := log.WithContext(s.Main.Bridge.BackgroundCtx)
 	for _, contact := range evt.Contacts {
 		if contact.ACI == uuid.Nil {
