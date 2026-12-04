@@ -67,6 +67,7 @@ func (s *SignalConnector) GetName() bridgev2.BridgeName {
 }
 
 func (s *SignalConnector) Init(bridge *bridgev2.Bridge) {
+	initCapsOnce.Do(initCaps)
 	s.Store = store.NewStore(bridge.DB.Database, dbutil.ZeroLogger(bridge.Log.With().Str("db_section", "signalmeow").Logger()))
 	s.Bridge = bridge
 	s.MsgConv = msgconv.NewMessageConverter(bridge)
