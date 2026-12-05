@@ -256,7 +256,13 @@ func (evt *Bv2ChatEvent) GetType() bridgev2.RemoteEventType {
 				return bridgev2.RemoteEventReactionRemove
 			}
 			return bridgev2.RemoteEventReaction
-		case innerEvt.Delete != nil, innerEvt.AdminDelete != nil:
+		case innerEvt.AdminDelete != nil:
+			if evt.Info.ChatID == evt.Info.Sender.String() {
+				// Don't allow admin deletes in DMs
+				return bridgev2.RemoteEventUnknown
+			}
+			fallthrough
+		case innerEvt.Delete != nil:
 			return bridgev2.RemoteEventMessageRemove
 		case innerEvt.GetGroupV2().GetGroupChange() != nil:
 			return bridgev2.RemoteEventChatInfoChange
