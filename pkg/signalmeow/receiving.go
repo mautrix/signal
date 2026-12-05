@@ -655,7 +655,7 @@ func (cli *Client) handleDecryptedResult(
 		})
 	case *signalpb.Content_TypingMessage:
 		var groupID types.GroupIdentifier
-		if content.TypingMessage.GetGroupId() != nil {
+		if len(content.TypingMessage.GetGroupId()) == libsignalgo.GroupIdentifierLength {
 			gidBytes := content.TypingMessage.GetGroupId()
 			groupID = types.GroupIdentifier(base64.StdEncoding.EncodeToString(gidBytes))
 		}

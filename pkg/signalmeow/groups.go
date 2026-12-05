@@ -17,6 +17,7 @@
 package signalmeow
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -768,30 +769,35 @@ func (cli *Client) DecryptGroupChange(ctx context.Context, groupContext *signalp
 	encryptedGroupChange := &signalpb.GroupChange{}
 	err := proto.Unmarshal(groupChangeBytes, encryptedGroupChange)
 	if err != nil {
-		return nil, fmt.Errorf("Error unmarshalling group change: %w", err)
+		return nil, fmt.Errorf("failed to unmarshal group change: %w", err)
 	}
 	return cli.decryptGroupChange(ctx, encryptedGroupChange, groupMasterKey, true)
 }
 
-func (cli *Client) decryptGroupChange(ctx context.Context, encryptedGroupChange *signalpb.GroupChange, groupMasterKey types.SerializedGroupMasterKey, verifySignature bool) (*GroupChange, error) {
+func (cli *Client) decryptGroupChange(
+	ctx context.Context,
+	encryptedGroupChange *signalpb.GroupChange,
+	groupMasterKey types.SerializedGroupMasterKey,
+	verifySignature bool,
+) (*GroupChange, error) {
 	log := zerolog.Ctx(ctx).With().Str("action", "decrypt group change").Logger()
+	expectedGroupID, err := masterKeyToBytes(groupMasterKey).GroupIdentifier()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get group identifier from master key: %w", err)
+	}
 	serverSignature := encryptedGroupChange.ServerSignature
 	encryptedActionsBytes := encryptedGroupChange.Actions
 	var success bool
 	defer func() {
 		if !success {
-			rawGroupID, _ := masterKeyToBytes(groupMasterKey).GroupIdentifier()
-			if rawGroupID != nil {
-				cli.GroupCache.Delete(types.GroupIdentifier(rawGroupID.String()))
-			}
+			cli.GroupCache.Delete(types.GroupIdentifier(expectedGroupID.String()))
 		}
 	}()
 
-	var err error
 	if verifySignature {
 		err = libsignalgo.ServerPublicParamsVerifySignature(prodServerPublicParams, encryptedActionsBytes, libsignalgo.NotarySignature(serverSignature))
 		if err != nil {
-			return nil, fmt.Errorf("Failed to verify Server Signature: %w", err)
+			return nil, fmt.Errorf("failed to verify server signature: %w", err)
 		}
 	}
 
@@ -799,7 +805,14 @@ func (cli *Client) decryptGroupChange(ctx context.Context, encryptedGroupChange 
 
 	err = proto.Unmarshal(encryptedActionsBytes, &encryptedActions)
 	if err != nil {
-		return nil, fmt.Errorf("Error unmashalling group change actions: %w", err)
+		return nil, fmt.Errorf("failed to unmarshal group change actions: %w", err)
+	}
+	if verifySignature {
+		if len(encryptedActions.GroupId) != libsignalgo.GroupIdentifierLength {
+			return nil, fmt.Errorf("invalid group ID length: %d", len(encryptedActions.GroupId))
+		} else if !bytes.Equal(encryptedActions.GroupId, expectedGroupID[:]) {
+			return nil, fmt.Errorf("group ID mismatch: expected %s, got %s", expectedGroupID.String(), (*libsignalgo.GroupIdentifier)(encryptedActions.GroupId).String())
+		}
 	}
 
 	groupSecretParams, err := libsignalgo.DeriveGroupSecretParamsFromMasterKey(masterKeyToBytes(groupMasterKey))
