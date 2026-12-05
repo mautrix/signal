@@ -9,5 +9,5 @@ import "C"
 
 func init() {
 	// Compile time check to ensure the libsignal version matches
-	C.signal_ffi_version_0_108_7()
+	C.signal_ffi_version_0_109_1()
 }
