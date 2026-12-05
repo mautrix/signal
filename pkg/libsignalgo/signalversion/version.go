@@ -2,4 +2,4 @@
 
 package signalversion
 
-const Version = "v0.108.7"
+const Version = "v0.109.1"
