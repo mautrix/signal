@@ -465,36 +465,36 @@ func decryptGroup(ctx context.Context, encryptedGroup *signalpb.Group, groupMast
 
 	groupSecretParams, err := libsignalgo.DeriveGroupSecretParamsFromMasterKey(masterKeyToBytes(groupMasterKey))
 	if err != nil {
-		log.Err(err).Msg("DeriveGroupSecretParamsFromMasterKey error")
-		return nil, err
+		return nil, fmt.Errorf("failed to derive group secret params: %w", err)
 	}
 
 	gid, err := groupIdentifierFromMasterKey(groupMasterKey)
 	if err != nil {
-		log.Err(err).Msg("groupIdentifierFromMasterKey error")
-		return nil, err
+		return nil, fmt.Errorf("failed to derive group identifier: %w", err)
 	}
 	decryptedGroup.GroupIdentifier = gid
 
 	titleBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedGroup.Title)
 	if err != nil {
-		return nil, err
+		log.Warn().Err(err).Msg("Failed to decrypt group title")
+	} else {
+		decryptedGroup.Title = cleanupStringProperty(titleBlob.GetTitle())
 	}
-	// The actual title is in the blob
-	decryptedGroup.Title = cleanupStringProperty(titleBlob.GetTitle())
 
 	descriptionBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedGroup.Description)
-	if err == nil {
-		// treat a failure in obtaining the description as non-fatal
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to decrypt group description")
+	} else {
 		decryptedGroup.Description = cleanupStringProperty(descriptionBlob.GetDescriptionText())
 	}
 
 	if encryptedGroup.DisappearingMessagesTimer != nil && len(encryptedGroup.DisappearingMessagesTimer) > 0 {
 		timerBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedGroup.DisappearingMessagesTimer)
 		if err != nil {
-			return nil, err
+			log.Warn().Err(err).Msg("Failed to decrypt disappearing messages timer")
+		} else {
+			decryptedGroup.DisappearingMessagesDuration = timerBlob.GetDisappearingMessagesDuration()
 		}
-		decryptedGroup.DisappearingMessagesDuration = timerBlob.GetDisappearingMessagesDuration()
 	}
 
 	// These aren't encrypted
@@ -545,13 +545,13 @@ func decryptGroup(ctx context.Context, encryptedGroup *signalpb.Group, groupMast
 		encryptedUserID := libsignalgo.UUIDCiphertext(bannedMember.UserId)
 		serviceID, err := groupSecretParams.DecryptServiceID(encryptedUserID)
 		if err != nil {
-			log.Err(err).Msg("DecryptUUID UserId error")
-			return nil, err
+			log.Warn().Err(err).Msg("Failed to decrypt banned user")
+		} else {
+			decryptedGroup.BannedMembers = append(decryptedGroup.BannedMembers, &BannedMember{
+				ServiceID: serviceID,
+				Timestamp: bannedMember.Timestamp,
+			})
 		}
-		decryptedGroup.BannedMembers = append(decryptedGroup.BannedMembers, &BannedMember{
-			ServiceID: serviceID,
-			Timestamp: bannedMember.Timestamp,
-		})
 	}
 
 	if encryptedGroup.AccessControl != nil {
@@ -838,21 +838,20 @@ func (cli *Client) decryptGroupChange(
 	if encryptedActions.ModifyTitle != nil {
 		titleBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedActions.ModifyTitle.Title)
 		if err != nil {
-			return nil, err
+			log.Warn().Err(err).Msg("Failed to decrypt group title change")
+		} else {
+			decryptedGroupChange.ModifyTitle = new(cleanupStringProperty(titleBlob.GetTitle()))
 		}
-		// The actual title is in the blob
-		newTitle := cleanupStringProperty(titleBlob.GetTitle())
-		decryptedGroupChange.ModifyTitle = &newTitle
 	}
 	if encryptedActions.ModifyAvatar != nil {
 		decryptedGroupChange.ModifyAvatar = &encryptedActions.ModifyAvatar.Avatar
 	}
 	if encryptedActions.ModifyDescription != nil {
 		descriptionBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedActions.ModifyDescription.Description)
-		if err == nil {
-			// treat a failure in obtaining the description as non-fatal
-			newDescription := cleanupStringProperty(descriptionBlob.GetDescriptionText())
-			decryptedGroupChange.ModifyDescription = &newDescription
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed to decrypt group description change")
+		} else {
+			decryptedGroupChange.ModifyDescription = new(cleanupStringProperty(descriptionBlob.GetDescriptionText()))
 		}
 	}
 
