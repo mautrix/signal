@@ -684,15 +684,14 @@ func (cli *Client) parseGroupResponse(ctx context.Context, response *http.Respon
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to cache group response")
 	}
 
-	// Store the profile keys in case they're new
 	for _, member := range group.Members {
-		err = cli.storeProfileKey(ctx, member.ACI, member.ProfileKey)
+		err = cli.storeProfileKeyIfMissing(ctx, member.ACI, member.ProfileKey)
 		if err != nil {
 			return nil, fmt.Errorf("failed to store profile key: %w", err)
 		}
 	}
 	for _, requestingMember := range group.RequestingMembers {
-		err = cli.storeProfileKey(ctx, requestingMember.ACI, requestingMember.ProfileKey)
+		err = cli.storeProfileKeyIfMissing(ctx, requestingMember.ACI, requestingMember.ProfileKey)
 		if err != nil {
 			return nil, fmt.Errorf("failed to store profile key: %w", err)
 		}
