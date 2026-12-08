@@ -757,6 +757,8 @@ func (mc *MessageConverter) actuallyReuploadAttachment(
 		}
 		var replFile string
 		if att.GetFlags()&uint32(signalpb.AttachmentPointer_VOICE_MESSAGE) != 0 && ffmpeg.Supported() {
+			// TODO specify demuxer? Signal iOS sets mime type incorrectly, so we can't rely on that
+			// https://github.com/signalapp/Signal-iOS/blob/8.40.0.2047/SignalUI/Attachments/SignalAttachment.swift#L215-L223
 			replFile, err = ffmpeg.ConvertPath(ctx, osFile.Name(), ".ogg", []string{}, []string{"-c:a", "libopus"}, true)
 			if err != nil {
 				return nil, fmt.Errorf("failed to convert audio to ogg/opus: %w", err)
