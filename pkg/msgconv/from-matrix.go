@@ -202,9 +202,9 @@ func (mc *MessageConverter) convertFileToSignal(ctx context.Context, evt *event.
 		mime = http.DetectContentType(data)
 	}
 	if content.MSC3245Voice != nil && mime != "audio/aac" && ffmpeg.Supported() {
-		data, err = ffmpeg.ConvertBytes(ctx, data, ".aac", []string{}, []string{"-c:a", "aac"}, mime)
+		data, err = ffmpeg.ConvertBytes(ctx, data, ".aac", []string{"-f", "ogg"}, []string{"-c:a", "aac"}, mime)
 		if err != nil {
-			return nil, fmt.Errorf("%w (voice to aac): %w", bridgev2.ErrMediaConvertFailed, err)
+			return nil, fmt.Errorf("%w (ogg to aac): %w", bridgev2.ErrMediaConvertFailed, err)
 		}
 		mime = "audio/aac"
 		fileName += ".aac"
@@ -216,7 +216,7 @@ func (mc *MessageConverter) convertFileToSignal(ctx context.Context, evt *event.
 			if !ffmpeg.Supported() {
 				return nil, fmt.Errorf("%w: converting gif stickers is not supported", bridgev2.ErrUnsupportedMediaType)
 			}
-			data, err = ffmpeg.ConvertBytes(ctx, data, ".apng", []string{}, []string{}, mime)
+			data, err = ffmpeg.ConvertBytes(ctx, data, ".apng", []string{"-f", "gif"}, []string{"-c:v", "apng"}, mime)
 			if err != nil {
 				return nil, fmt.Errorf("%w (gif to apng): %w", bridgev2.ErrMediaConvertFailed, err)
 			}
