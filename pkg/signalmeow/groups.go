@@ -481,11 +481,13 @@ func decryptGroup(ctx context.Context, encryptedGroup *signalpb.Group, groupMast
 		decryptedGroup.Title = cleanupStringProperty(titleBlob.GetTitle())
 	}
 
-	descriptionBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedGroup.Description)
-	if err != nil {
-		log.Warn().Err(err).Msg("Failed to decrypt group description")
-	} else {
-		decryptedGroup.Description = cleanupStringProperty(descriptionBlob.GetDescriptionText())
+	if len(encryptedGroup.Description) > 0 {
+		descriptionBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedGroup.Description)
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed to decrypt group description")
+		} else {
+			decryptedGroup.Description = cleanupStringProperty(descriptionBlob.GetDescriptionText())
+		}
 	}
 
 	if encryptedGroup.DisappearingMessagesTimer != nil && len(encryptedGroup.DisappearingMessagesTimer) > 0 {
