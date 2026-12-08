@@ -216,7 +216,7 @@ func (mc *MessageConverter) convertFileToSignal(ctx context.Context, evt *event.
 			if !ffmpeg.Supported() {
 				return nil, fmt.Errorf("%w: converting gif stickers is not supported", bridgev2.ErrUnsupportedMediaType)
 			}
-			data, err = ffmpeg.ConvertBytes(ctx, data, ".apng", []string{"-f", "gif"}, []string{"-c:a", "apng"}, mime)
+			data, err = ffmpeg.ConvertBytes(ctx, data, ".apng", []string{"-f", "gif"}, []string{"-c:v", "apng"}, mime)
 			if err != nil {
 				return nil, fmt.Errorf("%w (gif to apng): %w", bridgev2.ErrMediaConvertFailed, err)
 			}
