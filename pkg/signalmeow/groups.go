@@ -1248,6 +1248,7 @@ func (cli *Client) EncryptAndSignGroupChange(ctx context.Context, decryptedGroup
 		encryptedMember, encryptedPendingMember, err := cli.encryptMember(ctx, &addMember.GroupMember, &groupSecretParams)
 		if err != nil {
 			log.Err(err).Msg("Failed to encrypt GroupMember")
+			return nil, err
 		}
 		if encryptedMember != nil {
 			groupChangeActions.AddMembers = append(groupChangeActions.AddMembers, &signalpb.GroupChange_Actions_AddMemberAction{
@@ -1430,6 +1431,9 @@ func (cli *Client) encryptMember(ctx context.Context, member *GroupMember, group
 	log := zerolog.Ctx(ctx)
 	expiringProfileKeyCredential, err := cli.FetchExpiringProfileKeyCredentialById(ctx, member.ACI)
 	if err != nil {
+		if member.ACI == cli.Store.ACI {
+			return nil, nil, fmt.Errorf("failed to get own expiring profile key credential: %w", err)
+		}
 		log.Err(err).Msg("failed getting expiring profile key credential for member, trying to encrypt as PendingMember")
 		pendingMember := PendingMember{
 			ServiceID:     member.UserServiceID(),
@@ -1677,6 +1681,7 @@ func (cli *Client) EncryptGroup(ctx context.Context, decryptedGroup *Group, grou
 		encryptedMember, encryptedPendingMember, err := cli.encryptMember(ctx, member, &groupSecretParams)
 		if err != nil {
 			log.Err(err).Msg("Failed to encrypt GroupMember")
+			return nil, err
 		}
 		if encryptedMember != nil {
 			encryptedGroup.Members = append(encryptedGroup.Members, encryptedMember)
