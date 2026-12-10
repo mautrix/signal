@@ -315,9 +315,6 @@ func (cl *ChallengeLogin) SubmitCookies(ctx context.Context, cookies map[string]
 		return nil, wrapRespError(err)
 	}
 	zerolog.Ctx(ctx).Info().Err(err).Msg("Captcha challenge resolved")
-	if cl.Client.UserLogin.BridgeState.GetPrevUnsent().Error == "signal-challenge-required" {
-		cl.Client.UserLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
-	}
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeComplete,
 		StepID:       LoginStepChallengeComplete,

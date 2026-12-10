@@ -1195,8 +1195,14 @@ func (cli *Client) handle428(ctx context.Context, response *signalpb.WebSocketRe
 		Strs("challenge_options", challenge.Options).
 		Msg("Got rate limited")
 	if challenge.HasCaptcha() {
-		if cli.pendingChallenge.Swap(&challenge) == nil {
-			cli.handleEvent(&events.ChallengeRequired{})
+		cli.pendingChallenge.Store(&challenge)
+		cli.handleEvent(&events.ChallengeChanged{})
+		if challenge.RetryAfter > 0 {
+			time.AfterFunc(challenge.RetryAfter, func() {
+				if cli.pendingChallenge.CompareAndSwap(&challenge, nil) {
+					cli.handleEvent(&events.ChallengeChanged{})
+				}
+			})
 		}
 	}
 	return &challenge
@@ -1221,7 +1227,9 @@ func (cli *Client) SubmitCaptchaChallenge(ctx context.Context, captcha string) e
 	}
 	switch resp.GetStatus() {
 	case 200:
-		cli.pendingChallenge.CompareAndSwap(challenge, nil)
+		if cli.pendingChallenge.CompareAndSwap(challenge, nil) {
+			cli.handleEvent(&events.ChallengeChanged{})
+		}
 		return nil
 	case 400, 428:
 		return fmt.Errorf("%w (status %d)", ErrChallengeRejected, resp.GetStatus())
