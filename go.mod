@@ -14,7 +14,7 @@ require (
 	github.com/rs/zerolog v1.35.1
 	github.com/stretchr/testify v1.12.0
 	github.com/tidwall/gjson v1.21.2
-	go.mau.fi/util v0.11.2-0.20261205133311-5cfd6c81412a
+	go.mau.fi/util v0.11.2-0.20261208005826-acd4f4cf73e2
 	golang.org/x/crypto v0.60.0
 	golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1
 	golang.org/x/net v0.63.0
@@ -22,7 +22,7 @@ require (
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
-	maunium.net/go/mautrix v0.33.1-0.20261205191744-8078de5d275f
+	maunium.net/go/mautrix v0.33.1-0.20261210115102-d16e6047ceae
 )
 
 require (
