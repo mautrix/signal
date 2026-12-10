@@ -55,6 +55,10 @@ func (s *SignalClient) FillBridgeState(state status.BridgeState) status.BridgeSt
 	if state.StateEvent == status.StateConnected && s.Client != nil && s.Client.PendingChallenge() != nil {
 		state.StateEvent = status.StateTransientDisconnect
 		state.Error = "signal-challenge-required"
+		if state.Info == nil {
+			state.Info = make(map[string]any)
+		}
+		state.Info[status.InfoKeyChallenge] = true
 	} else if state.StateEvent == status.StateConnected && s.Client != nil && s.Client.AuthedWS.PrimaryDeviceIdle() {
 		state.StateEvent = status.StateTransientDisconnect
 		state.Error = "signal-idle-primary-device"
