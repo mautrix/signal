@@ -22,7 +22,7 @@ require (
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
-	maunium.net/go/mautrix v0.33.1-0.20261210115003-329c02619f96
+	maunium.net/go/mautrix v0.33.1-0.20261210115102-d16e6047ceae
 )
 
 require (

@@ -1149,8 +1149,6 @@ type ChallengeRequiredError struct {
 	Token      string        `json:"token"`
 	Options    []string      `json:"options"`
 	RetryAfter time.Duration `json:"-"`
-
-	receivedAt time.Time
 }
 
 func (e *ChallengeRequiredError) Error() string {
@@ -1165,16 +1163,8 @@ func (e *ChallengeRequiredError) HasCaptcha() bool {
 	return e.Token != "" && slices.Contains(e.Options, "captcha")
 }
 
-func (e *ChallengeRequiredError) expired() bool {
-	return time.Now().After(e.receivedAt.Add(e.RetryAfter))
-}
-
 func (cli *Client) PendingChallenge() *ChallengeRequiredError {
-	challenge := cli.pendingChallenge.Load()
-	if challenge == nil || challenge.expired() {
-		return nil
-	}
-	return challenge
+	return cli.pendingChallenge.Load()
 }
 
 var (
@@ -1184,7 +1174,7 @@ var (
 
 func (cli *Client) handle428(ctx context.Context, response *signalpb.WebSocketResponseMessage) error {
 	log := zerolog.Ctx(ctx)
-	challenge := ChallengeRequiredError{receivedAt: time.Now()}
+	var challenge ChallengeRequiredError
 	for _, header := range response.GetHeaders() {
 		key, value, _ := strings.Cut(header, ":")
 		if strings.EqualFold(key, "Retry-After") {
@@ -1205,7 +1195,7 @@ func (cli *Client) handle428(ctx context.Context, response *signalpb.WebSocketRe
 		Strs("challenge_options", challenge.Options).
 		Msg("Got rate limited")
 	if challenge.HasCaptcha() {
-		if prev := cli.pendingChallenge.Swap(&challenge); prev == nil || prev.expired() {
+		if cli.pendingChallenge.Swap(&challenge) == nil {
 			cli.handleEvent(&events.ChallengeRequired{})
 		}
 	}
