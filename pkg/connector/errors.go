@@ -42,8 +42,8 @@ func init() {
 		"signal-rate-limited":      "Rate limited by Signal, reconnecting",
 		"signal-connect-failed":    "Failed to connect to Signal, retrying",
 		"signal-connection-failed": "Connection to Signal failed",
-		"signal-challenge-required": "Signal needs you to complete a verification before some messages can be sent. " +
-			"The bridge is still connected, but some messages will fail to send until you verify.",
+		"signal-challenge-required": "Signal needs you to complete a captcha before some messages can be sent. " +
+			"The bridge is still connected, but some messages will fail to send until you use the submit-challenge command.",
 		"signal-idle-primary-device": "Signal hasn't seen your phone in a long time. The bridge is still connected, " +
 			"but Signal will unlink it if you don't open Signal on your phone soon.",
 	})
@@ -118,7 +118,7 @@ func wrapSendError(err error) error {
 	switch {
 	case errors.As(err, &challengeErr) && challengeErr.HasCaptcha():
 		return bridgev2.WrapErrorInStatus(err).
-			WithMessage("Signal requires verification before sending, verify and try again").
+			WithMessage("Signal requires a captcha before sending, use the submit-challenge command and try again").
 			WithErrorReason(event.MessageStatusNetworkError).
 			WithIsCertain(true).
 			WithSendNotice(true)
