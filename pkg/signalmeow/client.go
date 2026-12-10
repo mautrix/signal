@@ -59,7 +59,6 @@ type Client struct {
 	GRPC                 *web.GRPCClient
 	lastConnectionStatus SignalConnectionStatus
 	pendingChallenge     atomic.Pointer[ChallengeRequiredError]
-	challengeTimer       atomic.Pointer[time.Timer]
 
 	loopCancel context.CancelFunc
 	loopWg     sync.WaitGroup

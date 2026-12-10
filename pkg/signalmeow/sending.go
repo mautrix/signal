@@ -1163,12 +1163,6 @@ func (e *ChallengeRequiredError) HasCaptcha() bool {
 	return e.Token != "" && slices.Contains(e.Options, "captcha")
 }
 
-func (cli *Client) stopChallengeTimer(replacement *time.Timer) {
-	if old := cli.challengeTimer.Swap(replacement); old != nil {
-		old.Stop()
-	}
-}
-
 func (cli *Client) PendingChallenge() *ChallengeRequiredError {
 	return cli.pendingChallenge.Load()
 }
@@ -1203,15 +1197,13 @@ func (cli *Client) handle428(ctx context.Context, response *signalpb.WebSocketRe
 	if challenge.HasCaptcha() {
 		cli.pendingChallenge.Store(&challenge)
 		cli.handleEvent(&events.ChallengeChanged{})
-		var timer *time.Timer
 		if challenge.RetryAfter > 0 {
-			timer = time.AfterFunc(challenge.RetryAfter, func() {
+			time.AfterFunc(challenge.RetryAfter, func() {
 				if cli.pendingChallenge.CompareAndSwap(&challenge, nil) {
 					cli.handleEvent(&events.ChallengeChanged{})
 				}
 			})
 		}
-		cli.stopChallengeTimer(timer)
 	}
 	return &challenge
 }
@@ -1236,7 +1228,6 @@ func (cli *Client) SubmitCaptchaChallenge(ctx context.Context, captcha string) e
 	switch resp.GetStatus() {
 	case 200:
 		if cli.pendingChallenge.CompareAndSwap(challenge, nil) {
-			cli.stopChallengeTimer(nil)
 			cli.handleEvent(&events.ChallengeChanged{})
 		}
 		return nil
