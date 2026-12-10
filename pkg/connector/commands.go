@@ -80,7 +80,7 @@ var CmdSubmitChallenge = &commands.FullHandler{
 	Help: commands.HelpMeta{
 		Section:     commands.HelpSectionAuth,
 		Description: "Submit a captcha from https://signalcaptchas.org/challenge/generate.html when Signal asks for one",
-		Args:        "<_captcha_>",
+		Args:        "<_captcha_> [_login ID_]",
 	},
 	RequiresLogin: true,
 }
@@ -90,7 +90,23 @@ func fnSubmitChallenge(ce *commands.Event) {
 		ce.Reply("**Usage:** `$cmdprefix submit-challenge <captcha>`")
 		return
 	}
-	client := ce.User.GetDefaultLogin().Client.(*SignalClient).Client
+	var login *bridgev2.UserLogin
+	if len(ce.Args) > 1 {
+		login = ce.Bridge.GetCachedUserLoginByID(networkid.UserLoginID(ce.Args[1]))
+		if login == nil || login.UserMXID != ce.User.MXID {
+			ce.Reply("Login not found")
+			return
+		}
+	} else {
+		login = ce.User.GetDefaultLogin()
+		for _, userLogin := range ce.User.GetUserLogins() {
+			if client := userLogin.Client.(*SignalClient).Client; client != nil && client.PendingChallenge() != nil {
+				login = userLogin
+				break
+			}
+		}
+	}
+	client := login.Client.(*SignalClient).Client
 	if client == nil {
 		ce.Reply("You're not logged in")
 		return
