@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -1164,7 +1165,12 @@ func (e *ChallengeRequiredError) HasCaptcha() bool {
 }
 
 func (cli *Client) PendingChallenge() *ChallengeRequiredError {
-	return cli.pendingChallenge.Load()
+	if challenge := cli.pendingChallenge.Load(); challenge != nil {
+		return challenge
+	} else if os.Getenv("SIGNAL_LIVETEST_PENDING_CHALLENGE") != "" {
+		return &ChallengeRequiredError{Token: "livetest", Options: []string{"captcha"}}
+	}
+	return nil
 }
 
 var (
