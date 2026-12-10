@@ -40,6 +40,7 @@ func (*DeleteForMe) isSignalEvent()            {}
 func (*MessageRequestResponse) isSignalEvent() {}
 func (*QueueEmpty) isSignalEvent()             {}
 func (*PrimaryDeviceSeen) isSignalEvent()      {}
+func (*ChallengeRequired) isSignalEvent()      {}
 func (*LoggedOut) isSignalEvent()              {}
 func (*IdentityChange) isSignalEvent()         {}
 func (*ProfileKeyChanged) isSignalEvent()      {}
@@ -113,6 +114,8 @@ type MessageRequestResponse struct {
 type QueueEmpty struct{}
 
 type PrimaryDeviceSeen struct{}
+
+type ChallengeRequired struct{}
 
 type LoggedOut struct{ Error error }
 

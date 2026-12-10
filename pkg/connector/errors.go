@@ -42,6 +42,8 @@ func init() {
 		"signal-rate-limited":      "Rate limited by Signal, reconnecting",
 		"signal-connect-failed":    "Failed to connect to Signal, retrying",
 		"signal-connection-failed": "Connection to Signal failed",
+		"signal-challenge-required": "Signal needs you to complete a verification before some messages can be sent. " +
+			"The bridge is still connected, but some messages will fail to send until you verify.",
 		"signal-idle-primary-device": "Signal hasn't seen your phone in a long time. The bridge is still connected, " +
 			"but Signal will unlink it if you don't open Signal on your phone soon.",
 	})
@@ -50,7 +52,14 @@ func init() {
 var _ status.BridgeStateFiller = (*SignalClient)(nil)
 
 func (s *SignalClient) FillBridgeState(state status.BridgeState) status.BridgeState {
-	if state.StateEvent == status.StateConnected && s.Client != nil && s.Client.AuthedWS.PrimaryDeviceIdle() {
+	if state.StateEvent == status.StateConnected && s.Client != nil && s.Client.PendingChallenge() != nil {
+		state.StateEvent = status.StateTransientDisconnect
+		state.Error = "signal-challenge-required"
+		if state.Info == nil {
+			state.Info = make(map[string]any)
+		}
+		state.Info[status.InfoKeyChallenge] = true
+	} else if state.StateEvent == status.StateConnected && s.Client != nil && s.Client.AuthedWS.PrimaryDeviceIdle() {
 		state.StateEvent = status.StateTransientDisconnect
 		state.Error = "signal-idle-primary-device"
 		state.UserAction = status.UserActionOpenNative
@@ -105,7 +114,14 @@ func wrapSendError(err error) error {
 	if err == nil || errors.As(err, &bridgev2.MessageStatus{}) {
 		return err
 	}
+	var challengeErr *signalmeow.ChallengeRequiredError
 	switch {
+	case errors.As(err, &challengeErr) && challengeErr.HasCaptcha():
+		return bridgev2.WrapErrorInStatus(err).
+			WithMessage("Signal requires verification before sending, verify and try again").
+			WithErrorReason(event.MessageStatusNetworkError).
+			WithIsCertain(true).
+			WithSendNotice(true)
 	case errors.Is(err, signalmeow.ErrUnregisteredUser):
 		return bridgev2.WrapErrorInStatus(err).
 			WithMessage("recipient isn't registered on Signal").
