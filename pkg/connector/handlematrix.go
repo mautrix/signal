@@ -86,15 +86,6 @@ func (s *SignalClient) sendMessage(ctx context.Context, portalID networkid.Porta
 		} else if len(result.SuccessfullySentTo) < totalRecipients {
 			if len(result.FailedToSendTo) > 0 {
 				log.Warn().Msg("Failed to send event to some members of Signal group")
-				var challengeErr *signalmeow.ChallengeRequiredError
-				for _, failure := range result.FailedToSendTo {
-					if errors.As(failure.Error, &challengeErr) {
-						return bridgev2.WrapErrorInStatus(fmt.Errorf("failed to send to %d members of Signal group: %w", len(result.FailedToSendTo), failure.Error)).
-							WithMessage(fmt.Sprintf("not delivered to %d members because Signal requires verification, verify and try again", len(result.FailedToSendTo))).
-							WithErrorReason(event.MessageStatusNetworkError).
-							WithSendNotice(true)
-					}
-				}
 			} else {
 				log.Warn().Msg("Only sent event to some members of Signal group")
 			}

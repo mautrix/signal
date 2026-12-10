@@ -1231,7 +1231,7 @@ func (cli *Client) SubmitCaptchaChallenge(ctx context.Context, captcha string) e
 	}
 	switch resp.GetStatus() {
 	case 200:
-		cli.pendingChallenge.Store(nil)
+		cli.pendingChallenge.CompareAndSwap(challenge, nil)
 		return nil
 	case 400, 428:
 		return fmt.Errorf("%w (status %d)", ErrChallengeRejected, resp.GetStatus())
