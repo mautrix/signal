@@ -299,7 +299,6 @@ func (cli *Client) ForceReconnect() {
 }
 
 func (cli *Client) StopReceiveLoops() error {
-	cli.stopChallengeTimer(nil)
 	defer func() {
 		cli.AuthedWS = nil
 		cli.UnauthedWS = nil
