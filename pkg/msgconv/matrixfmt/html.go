@@ -404,6 +404,19 @@ func (parser *HTMLParser) tagToString(node *html.Node, ctx Context) *EntityStrin
 		return parser.nodeToTagAwareString(node.FirstChild, ctx)
 	case "hr":
 		return NewEntityString("---")
+	case "img":
+		_, isCustomEmoji := parser.maybeGetAttribute(node, "data-mx-emoticon")
+		alt := parser.getAttribute(node, "alt")
+		if alt == "" {
+			if isCustomEmoji {
+				alt = ":unnamed-emoji:"
+			} else {
+				alt = "[inline image]"
+			}
+		} else if isCustomEmoji && !strings.HasPrefix(alt, ":") && !strings.HasSuffix(alt, ":") {
+			alt = ":" + alt + ":"
+		}
+		return NewEntityString(alt)
 	case "pre":
 		var preStr *EntityString
 		var language string
