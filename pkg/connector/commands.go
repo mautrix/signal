@@ -18,12 +18,14 @@ package connector
 
 import (
 	"errors"
+	"strings"
 
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
 	"go.mau.fi/mautrix-signal/pkg/signalid"
+	"go.mau.fi/mautrix-signal/pkg/signalmeow"
 )
 
 var CmdDiscardSenderKey = &commands.FullHandler{
@@ -69,5 +71,55 @@ func fnDiscardSenderKey(ce *commands.Event) {
 		ce.Reply("Failed to reset sender key")
 	} else {
 		ce.Reply("Reset sender key with distribution ID %s", distributionID)
+	}
+}
+
+var CmdSubmitChallenge = &commands.FullHandler{
+	Func: fnSubmitChallenge,
+	Name: "submit-challenge",
+	Help: commands.HelpMeta{
+		Section:     commands.HelpSectionAuth,
+		Description: "Submit a captcha from https://signalcaptchas.org/challenge/generate.html when Signal asks for one",
+		Args:        "<_captcha_> [_login ID_]",
+	},
+	RequiresLogin: true,
+}
+
+func fnSubmitChallenge(ce *commands.Event) {
+	if len(ce.Args) == 0 {
+		ce.Reply("**Usage:** `$cmdprefix submit-challenge <captcha>`")
+		return
+	}
+	var login *bridgev2.UserLogin
+	if len(ce.Args) > 1 {
+		login = ce.Bridge.GetCachedUserLoginByID(networkid.UserLoginID(ce.Args[1]))
+		if login == nil || login.UserMXID != ce.User.MXID {
+			ce.Reply("Login not found")
+			return
+		}
+	} else {
+		login = ce.User.GetDefaultLogin()
+		for _, userLogin := range ce.User.GetUserLogins() {
+			if client := userLogin.Client.(*SignalClient).Client; client != nil && client.PendingChallenge() != nil {
+				login = userLogin
+				break
+			}
+		}
+	}
+	client := login.Client.(*SignalClient).Client
+	if client == nil {
+		ce.Reply("You're not logged in")
+		return
+	}
+	err := client.SubmitCaptchaChallenge(ce.Ctx, strings.TrimPrefix(ce.Args[0], "signalcaptcha://"))
+	if errors.Is(err, signalmeow.ErrNoPendingChallenge) {
+		ce.Reply("No pending captcha challenge. If the bridge was restarted, wait for another message to fail with a captcha challenge")
+	} else if errors.Is(err, signalmeow.ErrChallengeRejected) {
+		ce.Reply("Signal didn't accept the captcha, please solve a new one")
+	} else if err != nil {
+		ce.Log.Err(err).Msg("Failed to submit captcha challenge")
+		ce.Reply("Failed to submit captcha challenge: %v", err)
+	} else {
+		ce.Reply("Captcha challenge submitted successfully")
 	}
 }
