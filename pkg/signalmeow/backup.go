@@ -187,7 +187,12 @@ func (acp *archiveChunkProcessor) processChunk(buf []byte) error {
 		} else if acp.cli.Store.MediaRootBackupKey == nil || !hmac.Equal(acp.info.GetMediaRootBackupKey(), acp.cli.Store.MediaRootBackupKey[:]) {
 			return fmt.Errorf("media root backup key mismatch")
 		}
-		zerolog.Ctx(acp.ctx).Info().Any("backup_info", acp.info).Msg("Received backup info")
+		zerolog.Ctx(acp.ctx).Info().
+			Uint64("version", acp.info.GetVersion()).
+			Uint64("backup_time_ms", acp.info.GetBackupTimeMs()).
+			Str("current_app_version", acp.info.GetCurrentAppVersion()).
+			Str("first_app_version", acp.info.GetFirstAppVersion()).
+			Msg("Received backup info")
 		return nil
 	}
 	var frame backuppb.Frame
