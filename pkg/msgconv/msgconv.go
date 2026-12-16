@@ -57,14 +57,17 @@ func NewMessageConverter(br *bridgev2.Bridge) *MessageConverter {
 		Bridge: br,
 		SignalFmtParams: &signalfmt.FormatParams{
 			GetUserInfo: func(ctx context.Context, uuid uuid.UUID) signalfmt.UserInfo {
-				ghost, err := br.GetGhostByID(ctx, signalid.MakeUserID(uuid))
+				userID := signalid.MakeUserID(uuid)
+				ghost, err := br.GetExistingGhostByID(ctx, userID)
 				if err != nil {
 					// TODO log?
 					return signalfmt.UserInfo{}
 				}
 				userInfo := signalfmt.UserInfo{
-					MXID: ghost.Intent.GetMXID(),
-					Name: ghost.Name,
+					MXID: br.Matrix.FormatGhostMXID(userID),
+				}
+				if ghost != nil {
+					userInfo.Name = ghost.Name
 				}
 				userLogin := br.GetCachedUserLoginByID(networkid.UserLoginID(uuid.String()))
 				portal := getPortal(ctx)
