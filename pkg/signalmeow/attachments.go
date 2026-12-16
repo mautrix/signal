@@ -94,21 +94,24 @@ func DownloadAttachment(
 
 	var body []byte
 	var downloadedSize int64
+	maxSize := max(int64(size), 32*1024) * 2
 	if resp.StatusCode >= 300 {
 		body, err = io.ReadAll(io.LimitReader(resp.Body, 4096))
+	} else if resp.ContentLength > maxSize {
+		return nil, fmt.Errorf("attachment length %d exceeds maximum %d for declared size %d", resp.ContentLength, maxSize, size)
 	} else if into == nil {
 		if resp.ContentLength > 0 {
 			body = make([]byte, resp.ContentLength)
 			_, err = io.ReadFull(resp.Body, body)
 		} else {
-			body, err = io.ReadAll(http.MaxBytesReader(nil, resp.Body, max(int64(size), 32*1024)*2))
+			body, err = io.ReadAll(http.MaxBytesReader(nil, resp.Body, maxSize))
 		}
 	} else {
 		err = fallocate.Fallocate(into, int(resp.ContentLength))
 		if err != nil {
 			return nil, fmt.Errorf("failed to pre-allocate file for attachment: %w", err)
 		}
-		downloadedSize, err = io.Copy(into, resp.Body)
+		downloadedSize, err = io.Copy(into, http.MaxBytesReader(nil, resp.Body, maxSize))
 	}
 	if err != nil {
 		return nil, err
