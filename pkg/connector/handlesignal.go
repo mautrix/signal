@@ -567,8 +567,14 @@ func (b *Bv2Receipt) GetReadUpTo() time.Time {
 
 var _ bridgev2.RemoteReadReceipt = (*Bv2Receipt)(nil)
 
+const maxReceiptTargets = 500
+
 func convertReceipts[T any](ctx context.Context, input []T, getMessageFunc func(ctx context.Context, msgID T) (*database.Message, error)) map[networkid.PortalKey]*Bv2Receipt {
 	log := zerolog.Ctx(ctx)
+	if len(input) > maxReceiptTargets {
+		log.Warn().Int("target_count", len(input)).Msg("Too many receipt targets, dropping extras")
+		input = input[len(input)-maxReceiptTargets:]
+	}
 	receipts := make(map[networkid.PortalKey]*Bv2Receipt)
 	for _, msgID := range input {
 		msg, err := getMessageFunc(ctx, msgID)
@@ -612,7 +618,8 @@ func (s *SignalClient) handleSignalReceipt(evt *events.Receipt) bool {
 		Stringer("receipt_type", evt.Content.GetType()).
 		Logger()
 	ctx := log.WithContext(s.Main.Bridge.BackgroundCtx)
-	receipts := convertReceipts(ctx, evt.Content.Timestamp, func(ctx context.Context, msgTS uint64) (*database.Message, error) {
+	timestamps := slices.Compact(slices.Sorted(slices.Values(evt.Content.Timestamp)))
+	receipts := convertReceipts(ctx, timestamps, func(ctx context.Context, msgTS uint64) (*database.Message, error) {
 		return s.Main.Bridge.DB.Message.GetFirstPartByID(ctx, s.UserLogin.ID, signalid.MakeMessageID(s.Client.Store.ACI, msgTS))
 	})
 	return s.dispatchReceipts(evt.Sender, evt.Content.GetType(), receipts)
