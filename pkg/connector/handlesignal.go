@@ -916,7 +916,7 @@ func (s *SignalClient) handleSignalContactList(evt *events.ContactList) {
 		if !evt.IsFromDB {
 			fullContact, err := s.Client.ContactByACI(ctx, contact.ACI)
 			if err != nil {
-				log.Err(err).Msg("Failed to get full contact info from store")
+				log.Err(err).Stringer("contact_aci", contact.ACI).Msg("Failed to get full contact info from store")
 				continue
 			}
 			fullContact.ContactAvatar = contact.ContactAvatar
@@ -924,21 +924,30 @@ func (s *SignalClient) handleSignalContactList(evt *events.ContactList) {
 		}
 		ghost, err := s.Main.Bridge.GetGhostByID(ctx, signalid.MakeUserID(contact.ACI))
 		if err != nil {
-			log.Err(err).Msg("Failed to get ghost to update contact info")
+			log.Err(err).Stringer("contact_aci", contact.ACI).Msg("Failed to get ghost to update contact info")
 			continue
 		}
-		userInfo, err := s.contactToUserInfo(ctx, contact, ghost.Metadata.(*signalid.GhostMetadata).Username, false)
+		meta := ghost.Metadata.(*signalid.GhostMetadata)
+		userInfo, err := s.contactToUserInfo(ctx, contact, meta.Username, false)
 		if err != nil {
-			log.Err(err).Msg("Failed to convert contact info")
+			log.Err(err).Stringer("contact_aci", contact.ACI).Msg("Failed to convert contact info")
 			continue
 		}
-		ghost.UpdateInfo(ctx, userInfo)
-		if contact.ACI == s.Client.Store.ACI {
-			s.updateRemoteProfile(ctx, true)
+		if meta.ProfileFetchedAt.After(contact.Profile.FetchedAt) {
+			log.Debug().
+				Stringer("contact_aci", contact.ACI).
+				Time("ghost_profile_fetched_at", meta.ProfileFetchedAt.Time).
+				Time("contact_profile_fetched_at", contact.Profile.FetchedAt).
+				Msg("Skipping contact entry as the ghost profile is newer")
+		} else {
+			ghost.UpdateInfo(ctx, userInfo)
+			if contact.ACI == s.Client.Store.ACI {
+				s.updateRemoteProfile(ctx, true)
+			}
 		}
 		portal, err := s.Main.Bridge.GetExistingPortalByKey(ctx, s.makeDMPortalKey(libsignalgo.NewACIServiceID(contact.ACI)))
 		if err != nil {
-			log.Err(err).Msg("Failed to get existing portal to update contact info")
+			log.Err(err).Stringer("contact_aci", contact.ACI).Msg("Failed to get existing portal to update contact info")
 			continue
 		}
 		if portal != nil && (portal.UserBlocked != contact.Blocked || (portal.MessageRequest && ptr.Val(contact.Whitelisted))) {
