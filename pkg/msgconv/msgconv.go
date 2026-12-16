@@ -71,7 +71,7 @@ func NewMessageConverter(br *bridgev2.Bridge) *MessageConverter {
 				}
 				userLogin := br.GetCachedUserLoginByID(networkid.UserLoginID(uuid.String()))
 				portal := getPortal(ctx)
-				if userLogin != nil && (portal.Receiver == "" || portal.Receiver == userLogin.ID) {
+				if userLogin != nil && (portal.Receiver == userLogin.ID || (portal.Receiver == "" && isLoginInPortal(ctx, userLogin, portal))) {
 					userInfo.MXID = userLogin.UserMXID
 					// TODO find matrix user displayname?
 				}
@@ -99,6 +99,11 @@ func NewMessageConverter(br *bridgev2.Bridge) *MessageConverter {
 		},
 		MaxFileSize: 50 * 1024 * 1024,
 	}
+}
+
+func isLoginInPortal(ctx context.Context, login *bridgev2.UserLogin, portal *bridgev2.Portal) bool {
+	up, err := portal.Bridge.DB.UserPortal.Get(ctx, login.UserLogin, portal.PortalKey)
+	return err == nil && up != nil
 }
 
 const LongTextContentType = "text/x-signal-plain"
