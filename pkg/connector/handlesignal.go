@@ -933,7 +933,7 @@ func (s *SignalClient) handleSignalContactList(evt *events.ContactList) {
 			log.Err(err).Stringer("contact_aci", contact.ACI).Msg("Failed to convert contact info")
 			continue
 		}
-		if meta.ProfileFetchedAt.After(contact.Profile.FetchedAt) {
+		if meta.ProfileFetchedAt.After(contact.Profile.FetchedAt) && !s.Main.Config.UseOutdatedProfiles {
 			log.Debug().
 				Stringer("contact_aci", contact.ACI).
 				Time("ghost_profile_fetched_at", meta.ProfileFetchedAt.Time).
