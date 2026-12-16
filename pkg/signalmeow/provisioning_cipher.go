@@ -117,6 +117,9 @@ func (c *ProvisioningCipher) Decrypt(env *signalpb.ProvisionEnvelope) (*signalpb
 		return nil, fmt.Errorf("unable to create cipher: %w", err)
 	}
 
+	if len(cipherText)%aes.BlockSize != 0 {
+		return nil, fmt.Errorf("ciphertext not multiple of AES blocksize (%d extra bytes)", len(cipherText)%aes.BlockSize)
+	}
 	mode := cipher.NewCBCDecrypter(block, iv)
 	decryptedWithPadding := make([]byte, len(cipherText))
 	mode.CryptBlocks(decryptedWithPadding, cipherText)
