@@ -94,7 +94,7 @@ func DownloadAttachment(
 
 	var body []byte
 	var downloadedSize int64
-	if resp.StatusCode > 400 {
+	if resp.StatusCode >= 300 {
 		body, err = io.ReadAll(io.LimitReader(resp.Body, 4096))
 	} else if into == nil {
 		if resp.ContentLength > 0 {
@@ -113,7 +113,7 @@ func DownloadAttachment(
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode > 400 {
+	if resp.StatusCode >= 300 {
 		if json.Valid(body) && len(body) < 4096 {
 			zerolog.Ctx(ctx).Debug().RawJSON("response_data", body).Msg("Failed download response json")
 		} else if len(body) < 1024 {
@@ -140,6 +140,8 @@ const IVLength = 16
 func macAndAESDecrypt(body, key []byte) ([]byte, error) {
 	if len(key) != 64 {
 		return nil, fmt.Errorf("invalid key length (%d bytes)", len(key))
+	} else if len(body) < IVLength+aes.BlockSize+MACLength {
+		return nil, fmt.Errorf("ciphertext too short (%d bytes)", len(body))
 	}
 	l := len(body) - MACLength
 	if !verifyMAC(key[MACLength:], body[:l], body[l:]) {
