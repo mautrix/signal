@@ -1,3 +1,20 @@
+# v26.12
+
+* Updated libsignal to v0.109.3.
+* Added support for handling own phone number changes.
+* Added text fallback for custom emojis when sending to Signal.
+* Changed ghost info to be synced in the background instead of synchronously
+  with group info updates for ghosts that already have a name.
+* Changed admin delete events to be ignored in DMs.
+* Fixed potentially outdated profile keys being imported from group state.
+* Fixed race condition where login could get stuck if the QR code was scanned
+  right as it was being refreshed.
+  * The scan can still fail, but the phone should retry quickly afterwards now.
+* Fixed multipart emojis in group names breaking.
+* Fixed converted voice messages having an incorrect size in file info.
+* Fixed dimensions of stickers from Signal.
+* Fixed handling changes to the storage master key.
+
 # v26.11
 
 * Updated libsignal to v0.106.1.
