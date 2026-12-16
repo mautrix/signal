@@ -142,6 +142,10 @@ func unmarshalContactDetailsMessages(byteStream []byte) ([]*signalpb.ContactDeta
 			break
 		}
 
+		if msgLen > uint64(buf.Len()) {
+			return nil, nil, fmt.Errorf("message length %d exceeds remaining %d bytes", msgLen, buf.Len())
+		}
+
 		// Read the Protobuf message using the length obtained
 		msgBytes := buf.Next(int(msgLen))
 
@@ -156,6 +160,9 @@ func unmarshalContactDetailsMessages(byteStream []byte) ([]*signalpb.ContactDeta
 
 		// If the ContactDetails object has an avatar, read it into a byte slice
 		if contactDetails.Avatar != nil && contactDetails.Avatar.Length != nil && *contactDetails.Avatar.Length > 0 {
+			if uint64(*contactDetails.Avatar.Length) > uint64(buf.Len()) {
+				return nil, nil, fmt.Errorf("avatar length %d exceeds remaining %d bytes", *contactDetails.Avatar.Length, buf.Len())
+			}
 			avatarBytes := buf.Next(int(*contactDetails.Avatar.Length))
 			// TODO why is this making a copy?
 			avatarBytesCopy := make([]byte, len(avatarBytes))
