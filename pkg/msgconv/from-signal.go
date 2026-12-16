@@ -608,7 +608,9 @@ func (mc *MessageConverter) downloadSignalLongText(ctx context.Context, att *sig
 }
 
 func checkIfAttachmentExists(att *signalpb.AttachmentPointer, attMap AttachmentMap) error {
-	if att.AttachmentIdentifier == nil {
+	if att == nil {
+		return signalmeow.ErrAttachmentNotFound
+	} else if att.AttachmentIdentifier == nil {
 		if len(att.GetClientUuid()) != 16 {
 			return fmt.Errorf("no attachment identifier found")
 		}
