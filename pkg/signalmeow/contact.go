@@ -56,10 +56,8 @@ func (cli *Client) StoreContactDetailsAsContact(ctx context.Context, contactDeta
 		if avatar != nil && *avatar != nil && len(*avatar) > 0 {
 			rawHash := sha256.Sum256(*avatar)
 			avatarHash := hex.EncodeToString(rawHash[:])
-			var contentType string
-			if avatarDetails := contactDetails.GetAvatar(); avatarDetails != nil && !strings.HasSuffix(avatarDetails.GetContentType(), "/*") {
-				contentType = *avatarDetails.ContentType
-			} else {
+			contentType := contactDetails.GetAvatar().GetContentType()
+			if contentType == "" || strings.HasSuffix(contentType, "/*") {
 				contentType = http.DetectContentType(*avatar)
 			}
 			recipient.ContactAvatar = types.ContactAvatar{
