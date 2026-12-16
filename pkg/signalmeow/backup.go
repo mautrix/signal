@@ -184,7 +184,7 @@ func (acp *archiveChunkProcessor) processChunk(buf []byte) error {
 			return fmt.Errorf("failed to unmarshal backup info: %w", err)
 		} else if acp.info.GetVersion() != BackupVersion {
 			return fmt.Errorf("unsupported backup version: %d", acp.info.GetVersion())
-		} else if !hmac.Equal(acp.info.GetMediaRootBackupKey(), acp.cli.Store.MediaRootBackupKey[:]) {
+		} else if acp.cli.Store.MediaRootBackupKey == nil || !hmac.Equal(acp.info.GetMediaRootBackupKey(), acp.cli.Store.MediaRootBackupKey[:]) {
 			return fmt.Errorf("media root backup key mismatch")
 		}
 		zerolog.Ctx(acp.ctx).Info().Any("backup_info", acp.info).Msg("Received backup info")
