@@ -88,8 +88,8 @@ func NewMessageConverter(br *bridgev2.Bridge) *MessageConverter {
 				user, _ := br.GetExistingUserByMXID(ctx, userID)
 				// TODO log errors?
 				if user != nil {
-					preferredLogin, _, _ := getPortal(ctx).FindPreferredLogin(ctx, user, true)
-					if preferredLogin != nil {
+					preferredLogin, _, err := getPortal(ctx).FindPreferredLogin(ctx, user, false)
+					if err == nil && preferredLogin != nil {
 						u, _ := signalid.ParseUserLoginID(preferredLogin.ID)
 						return u
 					}
