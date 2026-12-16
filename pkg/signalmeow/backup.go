@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"crypto/aes"
 	"crypto/hmac"
 	"encoding/json"
 	"errors"
@@ -121,6 +122,9 @@ func (cli *Client) FetchAndProcessTransfer(ctx context.Context, meta *TransferAr
 }
 
 func (cli *Client) processTransferArchive(ctx context.Context, aesKey, hmacKey [32]byte, file io.Reader, size int64) error {
+	if ciphertextSize := size - IVLength - MACLength; ciphertextSize < aes.BlockSize || ciphertextSize%aes.BlockSize != 0 {
+		return fmt.Errorf("invalid transfer archive size %d", size)
+	}
 	decrypter := aesDecryptStream(aesKey, hmacKey, file, size)
 	bufDecrypted := bufio.NewReader(decrypter)
 	decompressor, err := gzip.NewReader(bufDecrypted)
