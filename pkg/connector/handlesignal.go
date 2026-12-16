@@ -331,6 +331,10 @@ func (evt *Bv2ChatEvent) ShouldCreatePortal() bool {
 	return evt.GetType() == bridgev2.RemoteEventMessage || evt.GetType() == bridgev2.RemoteEventChatInfoChange
 }
 
+func (evt *Bv2ChatEvent) OnlyExistingPortals() bool {
+	return !evt.ShouldCreatePortal()
+}
+
 func (evt *Bv2ChatEvent) AddLogContext(c zerolog.Context) zerolog.Context {
 	c = c.Stringer("sender_id", evt.Info.Sender)
 	switch innerEvt := evt.Event.(type) {
