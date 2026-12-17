@@ -157,6 +157,11 @@ func finishProvisioning(
 	if err != nil {
 		return nil, fmt.Errorf("failed to create aci identity key pair: %w", err)
 	}
+	if len(provisioningMessage.GetProfileKey()) != libsignalgo.ProfileKeyLength {
+		return nil, fmt.Errorf("invalid profile key length %d", len(provisioningMessage.GetProfileKey()))
+	} else if provisioningMessage.ProvisioningCode == nil {
+		return nil, fmt.Errorf("missing provisioning code")
+	}
 	profileKey := libsignalgo.ProfileKey(provisioningMessage.GetProfileKey())
 
 	password := random.String(22)

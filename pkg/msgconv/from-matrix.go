@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -259,9 +260,15 @@ func parseGeoURI(uri string) (lat, long string, err error) {
 	splitCoordinates := strings.Split(coordinates, ",")
 	if len(splitCoordinates) != 2 {
 		err = fmt.Errorf("didn't find exactly two numbers separated by a comma")
-	} else {
-		lat = splitCoordinates[0]
-		long = splitCoordinates[1]
+		return
 	}
+	latFloat, latErr := strconv.ParseFloat(splitCoordinates[0], 64)
+	longFloat, longErr := strconv.ParseFloat(splitCoordinates[1], 64)
+	if latErr != nil || longErr != nil || !(latFloat >= -90 && latFloat <= 90) || !(longFloat >= -180 && longFloat <= 180) {
+		err = fmt.Errorf("invalid coordinates")
+		return
+	}
+	lat = strconv.FormatFloat(latFloat, 'f', -1, 64)
+	long = strconv.FormatFloat(longFloat, 'f', -1, 64)
 	return
 }

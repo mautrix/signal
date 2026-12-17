@@ -64,9 +64,11 @@ func (mc *MessageConverter) convertURLPreviewToSignal(ctx context.Context, conte
 	if len(content.BeeperLinkPreviews) == 0 {
 		return nil
 	}
-	output := make([]*signalpb.Preview, 0, len(content.BeeperLinkPreviews))
+	output := make([]*signalpb.Preview, 0, 1)
 	for i, preview := range content.BeeperLinkPreviews {
-		if preview == nil || (preview.Title == "" && preview.Description == "" && preview.ImageURL == "" && preview.ImageEncryption == nil) {
+		if len(output) > 0 {
+			break
+		} else if preview == nil || (preview.Title == "" && preview.Description == "" && preview.ImageURL == "" && preview.ImageEncryption == nil) {
 			continue
 		}
 		signalPreview := &signalpb.Preview{
