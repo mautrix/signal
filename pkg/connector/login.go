@@ -22,10 +22,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 	"go.mau.fi/util/l10n"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
@@ -249,6 +251,77 @@ func (qr *QRLogin) loginComplete(ctx context.Context, provData *store.DeviceData
 		CompleteParams: &bridgev2.LoginCompleteParams{
 			UserLoginID: ul.ID,
 			UserLogin:   ul,
+		},
+	}, nil
+}
+
+const (
+	LoginStepChallenge         = "fi.mau.signal.challenge.captcha"
+	LoginStepChallengeComplete = "fi.mau.signal.challenge.complete"
+
+	captchaChallengeURL       = "https://signalcaptchas.org/challenge/generate.html"
+	captchaChallengeExtractJS = `new Promise(resolve => {
+	window.renderCallback = (scheme, sitekey, action, token) => resolve({captcha: [scheme, sitekey, action, token].join(".")})
+})`
+)
+
+func (s *SignalClient) Challenge(ctx context.Context) (bridgev2.LoginProcess, error) {
+	if s.Client == nil || s.Client.PendingChallenge() == nil {
+		return nil, nil
+	}
+	return &ChallengeLogin{Client: s}, nil
+}
+
+type ChallengeLogin struct {
+	Client *SignalClient
+}
+
+var _ bridgev2.LoginProcessCookies = (*ChallengeLogin)(nil)
+
+func (cl *ChallengeLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
+	return cl.captchaStep(msgStepChallengeInstructions), nil
+}
+
+func (cl *ChallengeLogin) Cancel() {}
+
+func (cl *ChallengeLogin) captchaStep(instructions *l10n.Template) *bridgev2.LoginStep {
+	return &bridgev2.LoginStep{
+		Type:         bridgev2.LoginStepTypeCookies,
+		StepID:       LoginStepChallenge,
+		Instructions: instructions.Message(),
+		CookiesParams: &bridgev2.LoginCookiesParams{
+			URL:        captchaChallengeURL,
+			ExtractJS:  captchaChallengeExtractJS,
+			JSRequired: true,
+			Fields: []bridgev2.LoginCookieField{{
+				ID:       "captcha",
+				Required: true,
+				Sources:  []bridgev2.LoginCookieFieldSource{{Type: bridgev2.LoginCookieTypeSpecial, Name: "captcha"}},
+			}},
+		},
+	}
+}
+
+func (cl *ChallengeLogin) SubmitCookies(ctx context.Context, cookies map[string]string) (*bridgev2.LoginStep, error) {
+	if cl.Client.Client == nil {
+		return nil, bridgev2.ErrNotLoggedIn
+	}
+	captcha := strings.TrimPrefix(strings.TrimSpace(cookies["captcha"]), "signalcaptcha://")
+	err := cl.Client.Client.SubmitCaptchaChallenge(ctx, captcha)
+	if errors.Is(err, signalmeow.ErrChallengeRejected) {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Signal rejected captcha challenge response")
+		return cl.captchaStep(msgStepChallengeRetryInstructions), nil
+	} else if err != nil && !errors.Is(err, signalmeow.ErrNoPendingChallenge) {
+		return nil, wrapRespError(err)
+	}
+	zerolog.Ctx(ctx).Info().Err(err).Msg("Captcha challenge resolved")
+	return &bridgev2.LoginStep{
+		Type:         bridgev2.LoginStepTypeComplete,
+		StepID:       LoginStepChallengeComplete,
+		Instructions: msgStepChallengeCompleteInstructions.Message(),
+		CompleteParams: &bridgev2.LoginCompleteParams{
+			UserLoginID: cl.Client.UserLogin.ID,
+			UserLogin:   cl.Client.UserLogin,
 		},
 	}, nil
 }
