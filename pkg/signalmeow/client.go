@@ -58,6 +58,7 @@ type Client struct {
 	UnauthedWS           *web.SignalWebsocket
 	GRPC                 *web.GRPCClient
 	lastConnectionStatus SignalConnectionStatus
+	pendingChallenge     atomic.Pointer[ChallengeRequiredError]
 
 	loopCancel context.CancelFunc
 	loopWg     sync.WaitGroup

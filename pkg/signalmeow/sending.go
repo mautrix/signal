@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +37,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"go.mau.fi/mautrix-signal/pkg/libsignalgo"
+	"go.mau.fi/mautrix-signal/pkg/signalmeow/events"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/rpc/common"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/rpc/messages"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
@@ -1021,7 +1023,7 @@ func (cli *Client) sendContent(
 				return false, err
 			}
 		} else if *response.Status == 428 {
-			err = cli.handle428(ctx, recipient, response)
+			err = cli.handle428(ctx, response)
 		}
 		if err != nil {
 			return false, err
@@ -1143,68 +1145,99 @@ func (cli *Client) handle409410(ctx context.Context, recipient libsignalgo.Servi
 	return nil
 }
 
-// We got rate limited.
-// We ~~will~~ could try sending a "pushChallenge" response, but if that doesn't work we just gotta wait.
-// TODO: explore captcha response
-func (cli *Client) handle428(ctx context.Context, recipient libsignalgo.ServiceID, response *signalpb.WebSocketResponseMessage) error {
-	log := zerolog.Ctx(ctx)
-	// Decode json body
-	// TODO use an actual struct
-	var body map[string]interface{}
-	err := json.Unmarshal(response.Body, &body)
-	if err != nil {
-		log.Err(err).Msg("Unmarshal error")
-		return err
-	}
+type ChallengeRequiredError struct {
+	Token      string        `json:"token"`
+	Options    []string      `json:"options"`
+	RetryAfter time.Duration `json:"-"`
+}
 
-	// Sample response:
-	//id:25 status:428 message:"Precondition Required" headers:"Retry-After:86400"
-	//headers:"Content-Type:application/json" headers:"Content-Length:88"
-	//body:"{\"token\":\"07af0d73-e05d-42c3-9634-634922061966\",\"options\":[\"recaptcha\",\"pushChallenge\"]}"
-	var retryAfterSeconds uint64 = 0
-	// Find retry after header
-	for _, header := range response.Headers {
-		key, value := strings.Split(header, ":")[0], strings.Split(header, ":")[1]
-		if key == "Retry-After" {
-			retryAfterSeconds, err = strconv.ParseUint(value, 10, 64)
+func (e *ChallengeRequiredError) Error() string {
+	return fmt.Sprintf("%s (send returned 428, retry after %ds)", ErrRateLimited, int(e.RetryAfter.Seconds()))
+}
+
+func (e *ChallengeRequiredError) Unwrap() error {
+	return ErrRateLimited
+}
+
+func (e *ChallengeRequiredError) HasCaptcha() bool {
+	return e.Token != "" && slices.Contains(e.Options, "captcha")
+}
+
+func (cli *Client) PendingChallenge() *ChallengeRequiredError {
+	return cli.pendingChallenge.Load()
+}
+
+var (
+	ErrChallengeRejected  = errors.New("challenge response was rejected")
+	ErrNoPendingChallenge = errors.New("no pending challenge")
+)
+
+func (cli *Client) handle428(ctx context.Context, response *signalpb.WebSocketResponseMessage) error {
+	log := zerolog.Ctx(ctx)
+	var challenge ChallengeRequiredError
+	for _, header := range response.GetHeaders() {
+		key, value, _ := strings.Cut(header, ":")
+		if strings.EqualFold(key, "Retry-After") {
+			seconds, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
 			if err != nil {
-				log.Err(err).Msg("ParseUint error")
+				log.Err(err).Str("value", value).Msg("Failed to parse Retry-After header")
+			} else {
+				challenge.RetryAfter = time.Duration(seconds) * time.Second
 			}
 		}
 	}
-	if retryAfterSeconds > 0 {
-		log.Warn().Uint64("retry_after_seconds", retryAfterSeconds).Msg("Got rate limited")
+	err := json.Unmarshal(response.GetBody(), &challenge)
+	if err != nil {
+		log.Err(err).Msg("Failed to parse 428 response body")
 	}
-	// TODO: responding to a pushChallenge this way doesn't work, server just returns 422
-	// Luckily challenges seem rare when sending with sealed sender
-	//if body["options"] != nil {
-	//	options := body["options"].([]interface{})
-	//	for _, option := range options {
-	//		if option == "pushChallenge" {
-	//			zlog.Info().Msg("Got pushChallenge, sending response")
-	//			token := body["token"].(string)
-	//			username, password := device.Data.BasicAuthCreds()
-	//			response, err := web.SendHTTPRequest(
-	//				http.MethodPut,
-	//				"/v1/challenge",
-	//				&web.HTTPReqOpt{
-	//					Body:     []byte(fmt.Sprintf("{\"token\":\"%v\",\"type\":\"pushChallenge\"}", token)),
-	//					Username: &username,
-	//					Password: &password,
-	//				},
-	//			)
-	//			if err != nil {
-	//				zlog.Err(err).Msg("SendHTTPRequest error")
-	//				return err
-	//			}
-	//			if response.StatusCode != 200 {
-	//				zlog.Info().Msg("Unexpected status code: %v", response.StatusCode)
-	//				return fmt.Errorf("Unexpected status code: %v", response.StatusCode)
-	//			}
-	//		}
-	//	}
-	//}
-	return fmt.Errorf("%w (send returned 428, retry after %ds)", ErrRateLimited, retryAfterSeconds)
+	log.Warn().
+		Uint64("retry_after_seconds", uint64(challenge.RetryAfter.Seconds())).
+		Strs("challenge_options", challenge.Options).
+		Msg("Got rate limited")
+	if challenge.HasCaptcha() {
+		cli.pendingChallenge.Store(&challenge)
+		cli.handleEvent(&events.ChallengeChanged{})
+		if challenge.RetryAfter > 0 {
+			time.AfterFunc(challenge.RetryAfter, func() {
+				if cli.pendingChallenge.CompareAndSwap(&challenge, nil) {
+					cli.handleEvent(&events.ChallengeChanged{})
+				}
+			})
+		}
+	}
+	return &challenge
+}
+
+func (cli *Client) SubmitCaptchaChallenge(ctx context.Context, captcha string) error {
+	challenge := cli.PendingChallenge()
+	if challenge == nil {
+		return ErrNoPendingChallenge
+	}
+	body, err := json.Marshal(map[string]string{
+		"type":    "captcha",
+		"token":   challenge.Token,
+		"captcha": captcha,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to marshal challenge response: %w", err)
+	}
+	resp, err := cli.AuthedWS.SendRequest(ctx, http.MethodPut, "/v1/challenge", body, nil)
+	if err != nil {
+		return fmt.Errorf("failed to send challenge response: %w", err)
+	}
+	switch resp.GetStatus() {
+	case 200:
+		if cli.pendingChallenge.CompareAndSwap(challenge, nil) {
+			cli.handleEvent(&events.ChallengeChanged{})
+		}
+		return nil
+	case 400, 428:
+		return fmt.Errorf("%w (status %d)", ErrChallengeRejected, resp.GetStatus())
+	case 413, 429:
+		return fmt.Errorf("%w (challenge response returned %d)", ErrRateLimited, resp.GetStatus())
+	default:
+		return fmt.Errorf("unexpected status code %d in challenge response", resp.GetStatus())
+	}
 }
 
 func (cli *Client) ReportSpam(ctx context.Context, aci uuid.UUID, serverGUID string, token []byte) error {
