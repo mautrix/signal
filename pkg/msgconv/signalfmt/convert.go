@@ -51,6 +51,8 @@ func (ctx formatContext) TextToHTML(text string) string {
 	return event.TextToHTML(text)
 }
 
+const maxBodyRanges = 250
+
 func Parse(ctx context.Context, message string, ranges []*signalpb.BodyRange, params *FormatParams) *event.MessageEventContent {
 	content := &event.MessageEventContent{
 		MsgType:  event.MsgText,
@@ -59,6 +61,9 @@ func Parse(ctx context.Context, message string, ranges []*signalpb.BodyRange, pa
 	}
 	if len(ranges) == 0 {
 		return content
+	} else if len(ranges) > maxBodyRanges {
+		zerolog.Ctx(ctx).Warn().Int("range_count", len(ranges)).Msg("Too many body ranges, dropping extras")
+		ranges = ranges[:maxBodyRanges]
 	}
 	// LinkedRangeTree.Add depends on the ranges being sorted by increasing start index and then decreasing length.
 	slices.SortFunc(ranges, func(a, b *signalpb.BodyRange) int {

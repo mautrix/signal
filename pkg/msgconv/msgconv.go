@@ -57,18 +57,21 @@ func NewMessageConverter(br *bridgev2.Bridge) *MessageConverter {
 		Bridge: br,
 		SignalFmtParams: &signalfmt.FormatParams{
 			GetUserInfo: func(ctx context.Context, uuid uuid.UUID) signalfmt.UserInfo {
-				ghost, err := br.GetGhostByID(ctx, signalid.MakeUserID(uuid))
+				userID := signalid.MakeUserID(uuid)
+				ghost, err := br.GetExistingGhostByID(ctx, userID)
 				if err != nil {
 					// TODO log?
 					return signalfmt.UserInfo{}
 				}
 				userInfo := signalfmt.UserInfo{
-					MXID: ghost.Intent.GetMXID(),
-					Name: ghost.Name,
+					MXID: br.Matrix.FormatGhostMXID(userID),
+				}
+				if ghost != nil {
+					userInfo.Name = ghost.Name
 				}
 				userLogin := br.GetCachedUserLoginByID(networkid.UserLoginID(uuid.String()))
 				portal := getPortal(ctx)
-				if userLogin != nil && (portal.Receiver == "" || portal.Receiver == userLogin.ID) {
+				if userLogin != nil && (portal.Receiver == userLogin.ID || (portal.Receiver == "" && isLoginInPortal(ctx, userLogin, portal))) {
 					userInfo.MXID = userLogin.UserMXID
 					// TODO find matrix user displayname?
 				}
@@ -85,8 +88,8 @@ func NewMessageConverter(br *bridgev2.Bridge) *MessageConverter {
 				user, _ := br.GetExistingUserByMXID(ctx, userID)
 				// TODO log errors?
 				if user != nil {
-					preferredLogin, _, _ := getPortal(ctx).FindPreferredLogin(ctx, user, true)
-					if preferredLogin != nil {
+					preferredLogin, _, err := getPortal(ctx).FindPreferredLogin(ctx, user, false)
+					if err == nil && preferredLogin != nil {
 						u, _ := signalid.ParseUserLoginID(preferredLogin.ID)
 						return u
 					}
@@ -96,6 +99,11 @@ func NewMessageConverter(br *bridgev2.Bridge) *MessageConverter {
 		},
 		MaxFileSize: 50 * 1024 * 1024,
 	}
+}
+
+func isLoginInPortal(ctx context.Context, login *bridgev2.UserLogin, portal *bridgev2.Portal) bool {
+	up, err := portal.Bridge.DB.UserPortal.Get(ctx, login.UserLogin, portal.PortalKey)
+	return err == nil && up != nil
 }
 
 const LongTextContentType = "text/x-signal-plain"

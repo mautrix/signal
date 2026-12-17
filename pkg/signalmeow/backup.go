@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"crypto/aes"
 	"crypto/hmac"
 	"encoding/json"
 	"errors"
@@ -121,6 +122,9 @@ func (cli *Client) FetchAndProcessTransfer(ctx context.Context, meta *TransferAr
 }
 
 func (cli *Client) processTransferArchive(ctx context.Context, aesKey, hmacKey [32]byte, file io.Reader, size int64) error {
+	if ciphertextSize := size - IVLength - MACLength; ciphertextSize < aes.BlockSize || ciphertextSize%aes.BlockSize != 0 {
+		return fmt.Errorf("invalid transfer archive size %d", size)
+	}
 	decrypter := aesDecryptStream(aesKey, hmacKey, file, size)
 	bufDecrypted := bufio.NewReader(decrypter)
 	decompressor, err := gzip.NewReader(bufDecrypted)
@@ -180,10 +184,15 @@ func (acp *archiveChunkProcessor) processChunk(buf []byte) error {
 			return fmt.Errorf("failed to unmarshal backup info: %w", err)
 		} else if acp.info.GetVersion() != BackupVersion {
 			return fmt.Errorf("unsupported backup version: %d", acp.info.GetVersion())
-		} else if !hmac.Equal(acp.info.GetMediaRootBackupKey(), acp.cli.Store.MediaRootBackupKey[:]) {
+		} else if acp.cli.Store.MediaRootBackupKey == nil || !hmac.Equal(acp.info.GetMediaRootBackupKey(), acp.cli.Store.MediaRootBackupKey[:]) {
 			return fmt.Errorf("media root backup key mismatch")
 		}
-		zerolog.Ctx(acp.ctx).Info().Any("backup_info", acp.info).Msg("Received backup info")
+		zerolog.Ctx(acp.ctx).Info().
+			Uint64("version", acp.info.GetVersion()).
+			Uint64("backup_time_ms", acp.info.GetBackupTimeMs()).
+			Str("current_app_version", acp.info.GetCurrentAppVersion()).
+			Str("first_app_version", acp.info.GetFirstAppVersion()).
+			Msg("Received backup info")
 		return nil
 	}
 	var frame backuppb.Frame

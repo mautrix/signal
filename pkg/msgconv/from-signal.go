@@ -608,7 +608,9 @@ func (mc *MessageConverter) downloadSignalLongText(ctx context.Context, att *sig
 }
 
 func checkIfAttachmentExists(att *signalpb.AttachmentPointer, attMap AttachmentMap) error {
-	if att.AttachmentIdentifier == nil {
+	if att == nil {
+		return signalmeow.ErrAttachmentNotFound
+	} else if att.AttachmentIdentifier == nil {
 		if len(att.GetClientUuid()) != 16 {
 			return fmt.Errorf("no attachment identifier found")
 		}
@@ -841,16 +843,23 @@ func (mc *MessageConverter) convertPollCreateToMatrix(create *signalpb.DataMessa
 	}
 }
 
+func invalidPollTerminate() *bridgev2.ConvertedMessagePart {
+	return &bridgev2.ConvertedMessagePart{
+		Type:       event.EventUnstablePollEnd,
+		Content:    &event.MessageEventContent{},
+		DontBridge: true,
+	}
+}
+
 func (mc *MessageConverter) convertPollTerminateToMatrix(ctx context.Context, senderACI uuid.UUID, terminate *signalpb.DataMessage_PollTerminate) *bridgev2.ConvertedMessagePart {
 	pollMessageID := signalid.MakeMessageID(senderACI, terminate.GetTargetSentTimestamp())
 	pollMessage, err := mc.Bridge.DB.Message.GetPartByID(ctx, getPortal(ctx).Receiver, pollMessageID, "")
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to get poll terminate target message")
-		return &bridgev2.ConvertedMessagePart{
-			Type:       event.EventUnstablePollEnd,
-			Content:    &event.MessageEventContent{},
-			DontBridge: true,
-		}
+		return invalidPollTerminate()
+	} else if pollMessage == nil || pollMessage.Room != getPortal(ctx).PortalKey {
+		zerolog.Ctx(ctx).Warn().Msg("Poll terminate target message not found")
+		return invalidPollTerminate()
 	}
 	return &bridgev2.ConvertedMessagePart{
 		Type: event.EventUnstablePollEnd,

@@ -18,6 +18,7 @@ package signalfmt
 
 import (
 	"fmt"
+	"html"
 	"strings"
 	"unicode/utf16"
 )
@@ -26,7 +27,7 @@ func (m Mention) Format(message string) string {
 	return fmt.Sprintf(
 		`<a href="%s">%s</a>`,
 		m.MXID.URI().MatrixToURL(),
-		strings.Replace(message, "\ufffc", m.Name, 1),
+		strings.Replace(message, "\ufffc", html.EscapeString(m.Name), 1),
 	)
 }
 
