@@ -109,6 +109,47 @@ func (mc *MessageConverter) ToSignal(
 			dm.BodyRanges = bodyRanges
 		}
 		dm.Attachments = []*signalpb.AttachmentPointer{att}
+	case event.MsgUnstableGallery:
+		items := content.GalleryItems
+		if len(items) == 0 {
+			items = content.UnstableGalleryItems
+		}
+		if len(items) == 0 {
+			return nil, fmt.Errorf("%w: gallery has no items", bridgev2.ErrUnsupportedMessageType)
+		} else if len(items) > maxGalleryItems {
+			return nil, fmt.Errorf("%w: gallery has %d items, Signal allows at most %d", bridgev2.ErrUnsupportedMessageType, len(items), maxGalleryItems)
+		}
+		if content.BeeperViewLimited != nil {
+			return nil, bridgev2.ErrUnsupportedViewLimitedType
+		}
+		dm.Attachments = make([]*signalpb.AttachmentPointer, 0, len(items))
+		for i, item := range items {
+			if item.MsgType == "" {
+				item.MsgType = item.UnstableGalleryItemType
+			}
+			switch item.MsgType {
+			case event.MsgImage, event.MsgVideo:
+			case event.MsgAudio, event.MsgFile:
+				// Signal clients only render multiple attachments in one message if they're all images or videos
+				if len(items) > 1 {
+					return nil, fmt.Errorf("%w: gallery item #%d is %s, Signal only supports images and videos in albums", bridgev2.ErrUnsupportedMessageType, i+1, item.MsgType)
+				}
+			default:
+				return nil, fmt.Errorf("%w in gallery item #%d: %s", bridgev2.ErrUnsupportedMessageType, i+1, item.MsgType)
+			}
+			if item.Info == nil {
+				item.Info = &event.FileInfo{}
+			}
+			att, err := mc.convertFileToSignal(ctx, evt, item)
+			if err != nil {
+				return nil, fmt.Errorf("failed to convert gallery item #%d: %w", i+1, err)
+			}
+			dm.Attachments = append(dm.Attachments, att)
+		}
+		if strings.TrimSpace(body) != "" {
+			dm.Body = proto.String(body)
+			dm.BodyRanges = bodyRanges
+		}
 	case event.MessageType(event.EventSticker.Type):
 		if content.FileName == "" {
 			content.FileName = "sticker" + exmime.ExtensionFromMimetype(content.Info.MimeType)
@@ -161,6 +202,9 @@ func (mc *MessageConverter) ToSignal(
 }
 
 const maxInlineBodySize = 2 * 1024
+
+// Signal clients don't allow sending more than 32 attachments in one message
+const maxGalleryItems = 32
 
 func (mc *MessageConverter) uploadLongText(ctx context.Context, dm *signalpb.DataMessage) error {
 	body := dm.GetBody()
