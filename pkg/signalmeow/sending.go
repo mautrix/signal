@@ -927,10 +927,9 @@ func (cli *Client) sendContent(
 		return false, fmt.Errorf("too many retries")
 	}
 
-	sendingToSelf := recipient.Type == libsignalgo.ServiceIDTypeACI && recipient.UUID == cli.Store.ACI
 	if recipient.Type == libsignalgo.ServiceIDTypePNI && recipient.UUID == cli.Store.PNI {
 		return false, fmt.Errorf("can't send to own PNI")
-	} else if sendingToSelf {
+	} else if recipient.Type == libsignalgo.ServiceIDTypeACI && recipient.UUID == cli.Store.ACI {
 		// Don't use unauthed websocket to send a payload to my own other devices
 		useUnidentifiedSender = false
 	} else if recipient.Type == libsignalgo.ServiceIDTypePNI {
@@ -1026,7 +1025,7 @@ func (cli *Client) sendContent(
 				return false, err
 			}
 		} else if *response.Status == 428 {
-			err = cli.handle428(ctx, response)
+			err = cli.handle428(ctx, response, &recipient)
 		}
 		if err != nil {
 			return false, err
@@ -1059,7 +1058,7 @@ func (cli *Client) sendContent(
 		return sentUnidentified, fmt.Errorf("%w (send returned %d)", ErrRateLimited, *response.Status)
 	} else if *response.Status != 200 {
 		return sentUnidentified, fmt.Errorf("unexpected status code while sending: %d", *response.Status)
-	} else if challengeBeforeSend != nil && !sendingToSelf {
+	} else if challengeBeforeSend != nil && challengeBeforeSend.recipient != nil && *challengeBeforeSend.recipient == recipient {
 		cli.clearPendingChallenge(ctx, challengeBeforeSend)
 	}
 
@@ -1154,6 +1153,8 @@ type ChallengeRequiredError struct {
 	Token      string        `json:"token"`
 	Options    []string      `json:"options"`
 	RetryAfter time.Duration `json:"-"`
+
+	recipient *libsignalgo.ServiceID
 }
 
 func (e *ChallengeRequiredError) Error() string {
@@ -1177,9 +1178,9 @@ var (
 	ErrNoPendingChallenge = errors.New("no pending challenge")
 )
 
-func (cli *Client) handle428(ctx context.Context, response *signalpb.WebSocketResponseMessage) error {
+func (cli *Client) handle428(ctx context.Context, response *signalpb.WebSocketResponseMessage, recipient *libsignalgo.ServiceID) error {
 	log := zerolog.Ctx(ctx)
-	var challenge ChallengeRequiredError
+	challenge := ChallengeRequiredError{recipient: recipient}
 	for _, header := range response.GetHeaders() {
 		key, value, _ := strings.Cut(header, ":")
 		if strings.EqualFold(key, "Retry-After") {

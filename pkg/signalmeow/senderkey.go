@@ -278,7 +278,7 @@ func (cli *Client) sendToGroupWithSenderKey(
 		// Retry recursively after fixing device lists
 		return cli.sendToGroupWithSenderKey(ctx, groupID, allRecipients, sec, content, messageTimestamp, retries+1)
 	case 428:
-		return nil, cli.handle428(ctx, resp)
+		return nil, cli.handle428(ctx, resp, nil)
 	case 413, 429:
 		return nil, fmt.Errorf("%w (multi-recipient send returned %d)", ErrRateLimited, resp.GetStatus())
 	case 500, 503:
