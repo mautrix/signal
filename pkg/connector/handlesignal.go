@@ -82,7 +82,7 @@ func (s *SignalClient) handleSignalEvent(rawEvt events.SignalEvent) bool {
 		}
 	case *events.ChallengeChanged:
 		prevState := s.UserLogin.BridgeState.GetPrevUnsent()
-		if prevState.Error == "signal-challenge-required" || (prevState.StateEvent == status.StateConnected && s.Client.PendingChallenge() != nil) {
+		if prevState.StateEvent == status.StateConnected || prevState.Error == "signal-idle-primary-device" {
 			s.UserLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
 		}
 	case *events.LoggedOut:
