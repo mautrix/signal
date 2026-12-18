@@ -927,9 +927,10 @@ func (cli *Client) sendContent(
 		return false, fmt.Errorf("too many retries")
 	}
 
+	sendingToSelf := recipient.Type == libsignalgo.ServiceIDTypeACI && recipient.UUID == cli.Store.ACI
 	if recipient.Type == libsignalgo.ServiceIDTypePNI && recipient.UUID == cli.Store.PNI {
 		return false, fmt.Errorf("can't send to own PNI")
-	} else if recipient.Type == libsignalgo.ServiceIDTypeACI && recipient.UUID == cli.Store.ACI {
+	} else if sendingToSelf {
 		// Don't use unauthed websocket to send a payload to my own other devices
 		useUnidentifiedSender = false
 	} else if recipient.Type == libsignalgo.ServiceIDTypePNI {
@@ -977,6 +978,7 @@ func (cli *Client) sendContent(
 	path := fmt.Sprintf("/v1/messages/%s", recipient)
 
 	var response *signalpb.WebSocketResponseMessage
+	var challengeBeforeSend *ChallengeRequiredError
 	header := http.Header{}
 	header.Set("Content-Type", string(web.ContentTypeJSON))
 	if useUnidentifiedSender {
@@ -985,6 +987,7 @@ func (cli *Client) sendContent(
 		response, err = cli.UnauthedWS.SendRequest(ctx, http.MethodPut, path, jsonBytes, header)
 	} else {
 		log.Trace().Msg("Sending message over authed WS")
+		challengeBeforeSend = cli.PendingChallenge()
 		response, err = cli.AuthedWS.SendRequest(ctx, http.MethodPut, path, jsonBytes, header)
 	}
 	sentUnidentified = useUnidentifiedSender
@@ -1056,6 +1059,8 @@ func (cli *Client) sendContent(
 		return sentUnidentified, fmt.Errorf("%w (send returned %d)", ErrRateLimited, *response.Status)
 	} else if *response.Status != 200 {
 		return sentUnidentified, fmt.Errorf("unexpected status code while sending: %d", *response.Status)
+	} else if challengeBeforeSend != nil && !sendingToSelf {
+		cli.clearPendingChallenge(ctx, challengeBeforeSend)
 	}
 
 	return sentUnidentified, nil
@@ -1206,6 +1211,13 @@ func (cli *Client) handle428(ctx context.Context, response *signalpb.WebSocketRe
 		}
 	}
 	return &challenge
+}
+
+func (cli *Client) clearPendingChallenge(ctx context.Context, challenge *ChallengeRequiredError) {
+	if cli.pendingChallenge.CompareAndSwap(challenge, nil) {
+		zerolog.Ctx(ctx).Info().Msg("Clearing pending captcha challenge after a successful unsealed send")
+		cli.handleEvent(&events.ChallengeChanged{})
+	}
 }
 
 func (cli *Client) SubmitCaptchaChallenge(ctx context.Context, captcha string) error {
