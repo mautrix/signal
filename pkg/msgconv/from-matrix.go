@@ -40,6 +40,31 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
 )
 
+func makeQuote(authorACI []byte, messageID uint64, replyTo *database.Message) *signalpb.DataMessage_Quote {
+	quote := &signalpb.DataMessage_Quote{
+		Id:              proto.Uint64(messageID),
+		AuthorAciBinary: authorACI,
+		Type:            signalpb.DataMessage_Quote_NORMAL.Enum(),
+	}
+	meta, _ := replyTo.Metadata.(*signalid.MessageMetadata)
+	if meta == nil {
+		return quote
+	}
+	contentType := meta.QuoteContentType
+	if contentType == "" && meta.ContainsAttachments {
+		// Legacy rows: Signal Desktop ignores quote attachments without a content type.
+		contentType = "application/octet-stream"
+	}
+	if contentType != "" {
+		att := &signalpb.DataMessage_Quote_QuotedAttachment{ContentType: proto.String(contentType)}
+		if meta.QuoteFileName != "" {
+			att.FileName = proto.String(meta.QuoteFileName)
+		}
+		quote.Attachments = []*signalpb.DataMessage_Quote_QuotedAttachment{att}
+	}
+	return quote
+}
+
 func (mc *MessageConverter) ToSignal(
 	ctx context.Context,
 	client *signalmeow.Client,
@@ -67,14 +92,7 @@ func (mc *MessageConverter) ToSignal(
 	if replyTo != nil {
 		authorACI, messageID, err := signalid.ParseMessageID(replyTo.ID)
 		if err == nil {
-			dm.Quote = &signalpb.DataMessage_Quote{
-				Id:              proto.Uint64(messageID),
-				AuthorAciBinary: authorACI[:],
-				Type:            signalpb.DataMessage_Quote_NORMAL.Enum(),
-			}
-			if replyTo.Metadata.(*signalid.MessageMetadata).ContainsAttachments {
-				dm.Quote.Attachments = make([]*signalpb.DataMessage_Quote_QuotedAttachment, 1)
-			}
+			dm.Quote = makeQuote(authorACI[:], messageID, replyTo)
 		}
 	}
 	if content.BeeperDisappearingTimer != nil {

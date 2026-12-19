@@ -29,10 +29,14 @@ type PortalMetadata struct {
 }
 
 type MessageMetadata struct {
-	ServerGUID          string            `json:"server_guid,omitempty"`
-	ReportingToken      []byte            `json:"reporting_token,omitempty"`
-	ViewOnce            bool              `json:"view_once,omitempty"`
-	ContainsAttachments bool              `json:"contains_attachments,omitempty"`
+	ServerGUID          string `json:"server_guid,omitempty"`
+	ReportingToken      []byte `json:"reporting_token,omitempty"`
+	ViewOnce            bool   `json:"view_once,omitempty"`
+	ContainsAttachments bool   `json:"contains_attachments,omitempty"`
+	// QuoteContentType and QuoteFileName describe the attachment (or link preview image)
+	// that should be included in the quote when replying to this message.
+	QuoteContentType    string            `json:"quote_content_type,omitempty"`
+	QuoteFileName       string            `json:"quote_file_name,omitempty"`
 	MatrixPollOptionIDs []string          `json:"matrix_poll_option_ids,omitempty"`
 	VoteCount           map[string]uint32 `json:"vote_count,omitempty"`
 }

@@ -152,10 +152,12 @@ func (s *SignalClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Ma
 	if err != nil {
 		return nil, wrapConversionError(err)
 	}
-	return s.doSendMessage(ctx, msg, converted, &signalid.MessageMetadata{
+	meta := &signalid.MessageMetadata{
 		ContainsAttachments: msgconv.ContainsAttachments(converted),
 		ViewOnce:            converted.GetIsViewOnce(),
-	})
+	}
+	msgconv.SetQuoteInfo(meta, converted)
+	return s.doSendMessage(ctx, msg, converted, meta)
 }
 
 func (s *SignalClient) doSendMessage(
@@ -241,7 +243,9 @@ func (s *SignalClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.Matri
 	}
 	prevID := msg.EditTarget.ID
 	msg.EditTarget.ID = signalid.MakeMessageID(s.Client.Store.ACI, ts)
-	msg.EditTarget.Metadata = &signalid.MessageMetadata{ContainsAttachments: msgconv.ContainsAttachments(converted)}
+	editMeta := &signalid.MessageMetadata{ContainsAttachments: msgconv.ContainsAttachments(converted)}
+	msgconv.SetQuoteInfo(editMeta, converted)
+	msg.EditTarget.Metadata = editMeta
 	msg.EditTarget.EditCount++
 	if prevID != msg.EditTarget.ID {
 		err = s.Main.Bridge.DB.DoTxn(ctx, nil, func(ctx context.Context) error {

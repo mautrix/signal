@@ -230,6 +230,8 @@ func (mc *MessageConverter) ToMatrix(
 		}
 		if meta.ViewOnce {
 			meta.ContainsAttachments = part.Content.BeeperViewLimited != nil
+		} else {
+			SetQuoteInfo(meta, dm)
 		}
 		part.DBMetadata = meta
 	}

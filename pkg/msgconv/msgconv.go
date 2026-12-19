@@ -114,6 +114,32 @@ func ContainsAttachments(dm *signalpb.DataMessage) bool {
 	})
 }
 
+// QuoteAttachmentInfo returns the content type and file name that should be used
+// in a quoted attachment when replying to the given message. The first
+// non-long-text attachment is used, falling back to the first link preview image.
+func QuoteAttachmentInfo(dm *signalpb.DataMessage) (contentType, fileName string) {
+	for _, att := range dm.GetAttachments() {
+		if att.GetContentType() != LongTextContentType {
+			return att.GetContentType(), att.GetFileName()
+		}
+	}
+	for _, preview := range dm.GetPreview() {
+		if img := preview.GetImage(); img != nil && img.GetContentType() != "" {
+			return img.GetContentType(), ""
+		}
+	}
+	return "", ""
+}
+
+// SetQuoteInfo stores the data needed for quoting the given message into the metadata.
+// View-once messages never store quote info.
+func SetQuoteInfo(meta *signalid.MessageMetadata, dm *signalpb.DataMessage) {
+	if dm.GetIsViewOnce() {
+		return
+	}
+	meta.QuoteContentType, meta.QuoteFileName = QuoteAttachmentInfo(dm)
+}
+
 func getClient(ctx context.Context) *signalmeow.Client {
 	return ctx.Value(contextKeyClient).(*signalmeow.Client)
 }
