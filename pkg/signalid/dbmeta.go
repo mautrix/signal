@@ -21,25 +21,31 @@ import (
 )
 
 type PortalMetadata struct {
-	Revision               uint32 `json:"revision,omitempty"`
-	ExpirationTimerVersion uint32 `json:"expiration_timer_version,omitempty"`
+	Revision               uint32 `json:"revision,omitzero"`
+	ExpirationTimerVersion uint32 `json:"expiration_timer_version,omitzero"`
 	// Lazy resync tracking
-	LastSync    jsontime.Unix `json:"last_sync,omitempty"`
-	InfoVersion uint32        `json:"info_version,omitempty"`
+	LastSync    jsontime.Unix `json:"last_sync,omitzero"`
+	InfoVersion uint32        `json:"info_version,omitzero"`
 }
 
 type MessageMetadata struct {
 	ServerGUID          string            `json:"server_guid,omitempty"`
 	ReportingToken      []byte            `json:"reporting_token,omitempty"`
-	ViewOnce            bool              `json:"view_once,omitempty"`
-	ContainsAttachments bool              `json:"contains_attachments,omitempty"`
+	ViewOnce            bool              `json:"view_once,omitzero"`
+	AttachmentType      string            `json:"attachment_type,omitempty"`
 	MatrixPollOptionIDs []string          `json:"matrix_poll_option_ids,omitempty"`
 	VoteCount           map[string]uint32 `json:"vote_count,omitempty"`
+
+	LegacyContainsAttachments bool `json:"contains_attachments,omitzero"`
+}
+
+func (mm *MessageMetadata) ContainsAttachments() bool {
+	return mm.LegacyContainsAttachments || mm.AttachmentType != ""
 }
 
 type UserLoginMetadata struct {
-	ChatsSynced     bool               `json:"chats_synced,omitempty"`
-	LastContactSync jsontime.UnixMilli `json:"last_contact_sync,omitempty"`
+	ChatsSynced     bool               `json:"chats_synced,omitzero"`
+	LastContactSync jsontime.UnixMilli `json:"last_contact_sync,omitzero"`
 }
 
 type GhostMetadata struct {

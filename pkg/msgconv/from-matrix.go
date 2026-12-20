@@ -72,8 +72,10 @@ func (mc *MessageConverter) ToSignal(
 				AuthorAciBinary: authorACI[:],
 				Type:            signalpb.DataMessage_Quote_NORMAL.Enum(),
 			}
-			if replyTo.Metadata.(*signalid.MessageMetadata).ContainsAttachments {
-				dm.Quote.Attachments = make([]*signalpb.DataMessage_Quote_QuotedAttachment, 1)
+			if replyMeta := replyTo.Metadata.(*signalid.MessageMetadata); replyMeta.ContainsAttachments() {
+				dm.Quote.Attachments = []*signalpb.DataMessage_Quote_QuotedAttachment{{
+					ContentType: &replyMeta.AttachmentType,
+				}}
 			}
 		}
 	}

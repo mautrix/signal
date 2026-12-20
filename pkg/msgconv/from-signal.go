@@ -224,14 +224,10 @@ func (mc *MessageConverter) ToMatrix(
 	cm.MergeCaption()
 	for i, part := range cm.Parts {
 		part.ID = signalid.MakeMessagePartID(i)
-		meta := &signalid.MessageMetadata{
-			ContainsAttachments: ContainsAttachments(dm),
-			ViewOnce:            dm.GetIsViewOnce(),
+		part.DBMetadata = &signalid.MessageMetadata{
+			AttachmentType: GetAttachmentType(dm),
+			ViewOnce:       dm.GetIsViewOnce(),
 		}
-		if meta.ViewOnce {
-			meta.ContainsAttachments = part.Content.BeeperViewLimited != nil
-		}
-		part.DBMetadata = meta
 	}
 	if dm.Quote != nil {
 		authorACI, err := signalmeow.ParseStringOrBinaryUUID(dm.Quote.GetAuthorAci(), dm.Quote.GetAuthorAciBinary())
@@ -552,6 +548,7 @@ func (mc *MessageConverter) convertStickerToMatrix(ctx context.Context, sticker 
 	}
 	converted.Type = event.EventSticker
 	converted.Content.MsgType = ""
+	converted.DBMetadata = &signalid.MessageMetadata{AttachmentType: sticker.GetData().GetContentType()}
 	return converted
 }
 

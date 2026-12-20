@@ -668,7 +668,7 @@ func (s *SignalClient) handleSignalViewOnceOpen(evt *events.ViewOnceOpen) bool {
 			}
 			for _, msg := range messages {
 				meta := msg.Metadata.(*signalid.MessageMetadata)
-				if !meta.ViewOnce || !meta.ContainsAttachments {
+				if !meta.ViewOnce || !meta.ContainsAttachments() {
 					continue
 				}
 				if addErr := s.Main.Bridge.DisappearLoop.Add(ctx, &database.DisappearingMessage{

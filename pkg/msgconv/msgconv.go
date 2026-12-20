@@ -18,7 +18,6 @@ package msgconv
 
 import (
 	"context"
-	"slices"
 
 	"github.com/google/uuid"
 	"maunium.net/go/mautrix/bridgev2"
@@ -108,10 +107,16 @@ func isLoginInPortal(ctx context.Context, login *bridgev2.UserLogin, portal *bri
 
 const LongTextContentType = "text/x-signal-plain"
 
-func ContainsAttachments(dm *signalpb.DataMessage) bool {
-	return slices.ContainsFunc(dm.GetAttachments(), func(att *signalpb.AttachmentPointer) bool {
-		return att.GetContentType() != LongTextContentType
-	})
+func GetAttachmentType(dm *signalpb.DataMessage) string {
+	for _, att := range dm.GetAttachments() {
+		if att.GetContentType() != LongTextContentType {
+			return att.GetContentType()
+		}
+	}
+	if dm.GetSticker() != nil {
+		return dm.GetSticker().GetData().GetContentType()
+	}
+	return ""
 }
 
 func getClient(ctx context.Context) *signalmeow.Client {
