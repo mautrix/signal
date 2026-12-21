@@ -44,11 +44,18 @@ func (sec *SendEndorsementCache) GetTokenWith(altToken libsignalgo.GroupSendEndo
 	return altToken.ToFullToken(sec.SecretParams, sec.Expiration)
 }
 
+const (
+	unauthorizedGroupCacheTTL     = 5 * time.Minute
+	maxUnauthorizedGroupCacheSize = 1024
+	unmetRevisionRefetchCooldown  = 15 * time.Second
+)
+
 type cachedGroup struct {
 	*Group
 	*SendEndorsementCache
-	FetchedAt time.Time
-	UpdatedAt time.Time
+	FetchedAt           time.Time
+	UpdatedAt           time.Time
+	RefetchBlockedUntil time.Time
 }
 
 type GroupCache struct {
@@ -57,8 +64,9 @@ type GroupCache struct {
 	credentials     *GroupCredentials
 	credentialsLock sync.RWMutex
 
-	data map[types.GroupIdentifier]*cachedGroup
-	lock sync.RWMutex
+	data         map[types.GroupIdentifier]*cachedGroup
+	unauthorized map[types.GroupIdentifier]time.Time
+	lock         sync.RWMutex
 
 	activeCalls map[types.GroupIdentifier]string
 	callsLock   sync.RWMutex
@@ -66,9 +74,10 @@ type GroupCache struct {
 
 func NewGroupCache(serviceID libsignalgo.ServiceID) *GroupCache {
 	return &GroupCache{
-		serviceID:   serviceID,
-		data:        make(map[types.GroupIdentifier]*cachedGroup),
-		activeCalls: make(map[types.GroupIdentifier]string),
+		serviceID:    serviceID,
+		data:         make(map[types.GroupIdentifier]*cachedGroup),
+		unauthorized: make(map[types.GroupIdentifier]time.Time),
+		activeCalls:  make(map[types.GroupIdentifier]string),
 	}
 }
 
@@ -145,6 +154,58 @@ func (gc *GroupCache) Get(id types.GroupIdentifier) (*Group, *SendEndorsementCac
 	return c.Group, c.SendEndorsementCache, true
 }
 
+func (gc *GroupCache) GetForRevision(id types.GroupIdentifier, minRevision uint32) (*Group, bool) {
+	gc.lock.RLock()
+	defer gc.lock.RUnlock()
+	c, ok := gc.data[id]
+	if !ok || time.Until(c.Expiration) < 5*time.Minute {
+		return nil, false
+	}
+	if c.Revision >= minRevision || time.Now().Before(c.RefetchBlockedUntil) {
+		return c.Group, true
+	}
+	return nil, false
+}
+
+func (gc *GroupCache) BlockRefetch(id types.GroupIdentifier) {
+	gc.lock.Lock()
+	defer gc.lock.Unlock()
+	if c, ok := gc.data[id]; ok {
+		c.RefetchBlockedUntil = time.Now().Add(unmetRevisionRefetchCooldown)
+	}
+}
+
+func (gc *GroupCache) IsUnauthorized(id types.GroupIdentifier) bool {
+	gc.lock.RLock()
+	until, ok := gc.unauthorized[id]
+	gc.lock.RUnlock()
+	return ok && time.Now().Before(until)
+}
+
+func (gc *GroupCache) MarkUnauthorized(id types.GroupIdentifier) {
+	gc.lock.Lock()
+	defer gc.lock.Unlock()
+	now := time.Now()
+	if len(gc.unauthorized) >= maxUnauthorizedGroupCacheSize {
+		for k, exp := range gc.unauthorized {
+			if !now.Before(exp) {
+				delete(gc.unauthorized, k)
+			}
+		}
+		if len(gc.unauthorized) >= maxUnauthorizedGroupCacheSize {
+			clear(gc.unauthorized)
+		}
+	}
+	gc.unauthorized[id] = now.Add(unauthorizedGroupCacheTTL)
+	delete(gc.data, id)
+}
+
+func (gc *GroupCache) ClearUnauthorized(id types.GroupIdentifier) {
+	gc.lock.Lock()
+	defer gc.lock.Unlock()
+	delete(gc.unauthorized, id)
+}
+
 func (gc *GroupCache) Delete(id types.GroupIdentifier) {
 	gc.lock.Lock()
 	defer gc.lock.Unlock()
@@ -167,6 +228,7 @@ func (gc *GroupCache) Put(data *Group, endorsementResponse libsignalgo.GroupSend
 
 	gc.lock.Lock()
 	defer gc.lock.Unlock()
+	delete(gc.unauthorized, data.GroupIdentifier)
 	cached, exists := gc.data[data.GroupIdentifier]
 	if exists && cached.Revision > data.Revision {
 		return nil
@@ -210,6 +272,20 @@ func (gc *GroupCache) ApplyUpdate(change *GroupChange, endorsementResponse libsi
 		return nil
 	}
 	prevMembers := cached.getMemberServiceIDs()
+	updated := *cached.Group
+	updated.Members = make([]*GroupMember, len(cached.Members))
+	for i, member := range cached.Members {
+		cp := *member
+		updated.Members[i] = &cp
+	}
+	updated.PendingMembers = slices.Clone(cached.PendingMembers)
+	updated.RequestingMembers = slices.Clone(cached.RequestingMembers)
+	updated.BannedMembers = slices.Clone(cached.BannedMembers)
+	if cached.AccessControl != nil {
+		ac := *cached.AccessControl
+		updated.AccessControl = &ac
+	}
+	cached.Group = &updated
 
 	// Pending member adds, promotes and removes
 	cached.PendingMembers = append(cached.PendingMembers, change.AddPendingMembers...)

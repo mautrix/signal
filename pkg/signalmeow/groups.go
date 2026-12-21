@@ -122,11 +122,39 @@ func (group *Group) GetInviteLink() (string, error) {
 	return "https://signal.group/#" + inviteLinkPath, nil
 }
 
-func (group *Group) findMemberOrEmpty(aci uuid.UUID) *GroupMember {
+func (group *Group) FindMember(aci uuid.UUID) *GroupMember {
 	for _, member := range group.Members {
 		if member.ACI == aci {
 			return member
 		}
+	}
+	return nil
+}
+
+func (group *Group) IsMember(aci uuid.UUID) bool {
+	return group.FindMember(aci) != nil
+}
+
+func (group *Group) IsAdmin(aci uuid.UUID) bool {
+	member := group.FindMember(aci)
+	return member != nil && member.Role == GroupMember_ADMINISTRATOR
+}
+
+func (group *Group) IsPendingMember(aci, pni uuid.UUID) bool {
+	for _, member := range group.PendingMembers {
+		if member.ServiceID.Type == libsignalgo.ServiceIDTypeACI && member.ServiceID.UUID == aci {
+			return true
+		}
+		if pni != uuid.Nil && member.ServiceID.Type == libsignalgo.ServiceIDTypePNI && member.ServiceID.UUID == pni {
+			return true
+		}
+	}
+	return false
+}
+
+func (group *Group) findMemberOrEmpty(aci uuid.UUID) *GroupMember {
+	if member := group.FindMember(aci); member != nil {
+		return member
 	}
 	return &GroupMember{}
 }
@@ -788,12 +816,6 @@ func (cli *Client) decryptGroupChange(
 	}
 	serverSignature := encryptedGroupChange.ServerSignature
 	encryptedActionsBytes := encryptedGroupChange.Actions
-	var success bool
-	defer func() {
-		if !success {
-			cli.GroupCache.Delete(types.GroupIdentifier(expectedGroupID.String()))
-		}
-	}()
 
 	if verifySignature {
 		err = libsignalgo.ServerPublicParamsVerifySignature(prodServerPublicParams, encryptedActionsBytes, libsignalgo.NotarySignature(serverSignature))
@@ -815,6 +837,13 @@ func (cli *Client) decryptGroupChange(
 			return nil, fmt.Errorf("group ID mismatch: expected %s, got %s", expectedGroupID.String(), (*libsignalgo.GroupIdentifier)(encryptedActions.GroupId).String())
 		}
 	}
+
+	var success bool
+	defer func() {
+		if !success {
+			cli.GroupCache.Delete(types.GroupIdentifier(expectedGroupID.String()))
+		}
+	}()
 
 	groupSecretParams, err := libsignalgo.DeriveGroupSecretParamsFromMasterKey(masterKeyToBytes(groupMasterKey))
 	if err != nil {
