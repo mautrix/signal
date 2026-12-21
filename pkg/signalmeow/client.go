@@ -52,6 +52,7 @@ type Client struct {
 	LastContactRequestTime time.Time
 	SyncContactsOnConnect  bool
 	ReceiveStories         bool
+	storiesDisabled        atomic.Bool
 
 	encryptionLock sync.Mutex
 
@@ -102,6 +103,7 @@ func NewClient(device *store.Device, log zerolog.Logger, evtHandler func(events.
 		},
 		sendCache: exsync.NewRingBuffer[sendCacheKey, *signalpb.Content](InMemorySendCacheSize),
 	}
+	c.storiesDisabled.Store(device.AccountRecord.GetStoriesDisabled())
 	device.SetIdentityChangeCallback(func(id libsignalgo.ServiceID) {
 		c.handleEvent(&events.IdentityChange{ServiceID: id})
 	})
@@ -138,7 +140,7 @@ func (cli *Client) connectAuthedWS(ctx context.Context, requestHandler web.Reque
 }
 
 func (cli *Client) storiesHeader() http.Header {
-	if !cli.ReceiveStories || cli.Store.AccountRecord.GetStoriesDisabled() {
+	if !cli.ReceiveStories || cli.storiesDisabled.Load() {
 		return nil
 	}
 	return http.Header{"X-Signal-Receive-Stories": {"true"}}

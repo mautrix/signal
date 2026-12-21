@@ -19,6 +19,7 @@ package msgconv
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 	"unicode/utf16"
 
@@ -58,6 +59,9 @@ func (mc *MessageConverter) StoryToMatrix(
 			dm.Body = att.Caption
 		}
 	} else if text := story.GetTextAttachment(); text != nil {
+		if text.GetText() == "" && text.GetPreview().GetUrl() == "" {
+			return nil
+		}
 		dm.Body = proto.String(text.GetText())
 		if text.GetPreview() != nil {
 			dm.Preview = []*signalpb.Preview{text.GetPreview()}
@@ -65,6 +69,8 @@ func (mc *MessageConverter) StoryToMatrix(
 				dm.Body = proto.String(text.GetPreview().GetUrl())
 			}
 		}
+	} else {
+		return nil
 	}
 	if caption != "" {
 		prefixBody(dm, caption)
@@ -92,20 +98,55 @@ func (mc *MessageConverter) convertStoryContextToMatrix(
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to parse story context author")
 	}
 	storySentTS := dm.GetStoryContext().GetSentTimestamp()
-	whose := "a story"
-	if storyAuthor == client.Store.ACI {
-		whose = "your story"
-	}
 	dm = proto.Clone(dm).(*signalpb.DataMessage)
 	dm.StoryContext = nil
-	if dm.Reaction != nil {
-		dm.Body = proto.String(fmt.Sprintf("Reacted %s to %s", dm.GetReaction().GetEmoji(), whose))
-		dm.Reaction = nil
-	} else if !mc.Bridge.Config.CrossRoomReplies {
-		prefixBody(dm, "Replied to "+whose)
+	inStoriesRoom := portal.ID == signalid.StoriesPortalID
+	var stickerPrefix string
+	if !inStoriesRoom {
+		whose := "a story"
+		if storyAuthor == client.Store.ACI && sender != client.Store.ACI {
+			whose = "your story"
+		}
+		if dm.Reaction != nil {
+			dm.Body = proto.String(fmt.Sprintf("Reacted %s to %s", dm.GetReaction().GetEmoji(), whose))
+			dm.Reaction = nil
+		} else if !mc.EnableStories || !mc.Bridge.Config.CrossRoomReplies {
+			if dm.Sticker != nil {
+				stickerPrefix = "Replied to " + whose
+			} else {
+				prefixBody(dm, "Replied to "+whose)
+			}
+		}
 	}
 	cm := mc.ToMatrix(ctx, client, portal, sender, intent, dm, attMap)
-	if err == nil {
+	if stickerPrefix != "" {
+		prefixPart := &bridgev2.ConvertedMessagePart{
+			Type: event.EventMessage,
+			Content: &event.MessageEventContent{
+				MsgType: event.MsgText,
+				Body:    stickerPrefix,
+			},
+			DBMetadata: &signalid.MessageMetadata{},
+		}
+		cm.Parts = append([]*bridgev2.ConvertedMessagePart{prefixPart}, cm.Parts...)
+		for i, part := range cm.Parts {
+			part.ID = signalid.MakeMessagePartID(i)
+		}
+	}
+	if inStoriesRoom {
+		if err == nil {
+			cm.ReplyTo = &networkid.MessageOptionalPartID{MessageID: signalid.MakeMessageID(storyAuthor, storySentTS)}
+		}
+		expireFrom := storySentTS
+		if expireFrom == 0 {
+			expireFrom = dm.GetTimestamp()
+		}
+		cm.Disappear = database.DisappearingSetting{
+			Type:        event.DisappearingTypeAfterSend,
+			Timer:       StoryLifetime,
+			DisappearAt: time.UnixMilli(int64(expireFrom)).Add(StoryLifetime),
+		}
+	} else if err == nil && mc.EnableStories && mc.Bridge.Config.CrossRoomReplies {
 		cm.ReplyTo = &networkid.MessageOptionalPartID{MessageID: signalid.MakeMessageID(storyAuthor, storySentTS)}
 		cm.ReplyToRoom = signalid.MakeStoriesPortalKey(signalid.MakeUserLoginID(client.Store.ACI))
 		cm.ReplyToUser = signalid.MakeUserID(storyAuthor)
@@ -119,12 +160,18 @@ func (mc *MessageConverter) convertStoryContextToMatrix(
 func prefixBody(dm *signalpb.DataMessage, prefix string) {
 	if dm.GetBody() == "" {
 		dm.Body = proto.String(prefix)
+		dm.BodyRanges = nil
 		return
 	}
 	prefix += ": "
 	shift := uint32(len(utf16.Encode([]rune(prefix))))
+	validRanges := dm.BodyRanges[:0]
 	for _, br := range dm.BodyRanges {
-		br.Start = proto.Uint32(br.GetStart() + shift)
+		if br.GetStart() <= math.MaxUint32-shift {
+			br.Start = proto.Uint32(br.GetStart() + shift)
+			validRanges = append(validRanges, br)
+		}
 	}
+	dm.BodyRanges = validRanges
 	dm.Body = proto.String(prefix + dm.GetBody())
 }

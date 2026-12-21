@@ -621,14 +621,21 @@ func (cli *Client) handleDecryptedResult(
 		}
 	}
 
+	isStory := rawContent.GetStoryMessage() != nil
+	isStoryReply := rawContent.GetDataMessage().GetStoryContext() != nil || rawContent.GetEditMessage().GetDataMessage().GetStoryContext() != nil
+	if cli.storiesDisabled.Load() && (isStory || isStoryReply) {
+		log.Debug().Msg("Dropping story message as stories are disabled")
+		return nil
+	}
+	isGroupStory := rawContent.GetStoryMessage().GetGroup() != nil || rawContent.GetDataMessage().GetGroupV2() != nil || rawContent.GetEditMessage().GetDataMessage().GetGroupV2() != nil
+	if (isStory || isStoryReply) && !isGroupStory && !cli.isStorySenderAllowed(ctx, theirServiceID.UUID) {
+		log.Debug().Stringer("sender", theirServiceID).Msg("Dropping story message from non-whitelisted sender")
+		return nil
+	}
+
 	isBlocked, err := cli.Store.RecipientStore.IsBlocked(ctx, theirServiceID.UUID)
 	if err != nil {
 		log.Err(err).Stringer("sender", theirServiceID).Msg("Failed to check if sender is blocked")
-	}
-
-	if cli.Store.AccountRecord.GetStoriesDisabled() && (rawContent.GetStoryMessage() != nil || rawContent.GetDataMessage().GetStoryContext() != nil) {
-		log.Debug().Msg("Dropping story message as stories are disabled")
-		return nil
 	}
 
 	var sendDeliveryReceipt bool
@@ -780,8 +787,9 @@ func (cli *Client) handleSyncMessage(ctx context.Context, msg *signalpb.SyncMess
 		}
 	case *signalpb.SyncMessage_Sent_:
 		syncSent := content.Sent
-		if cli.Store.AccountRecord.GetStoriesDisabled() && (syncSent.GetStoryMessage() != nil || len(syncSent.GetStoryMessageRecipients()) > 0) {
+		if cli.storiesDisabled.Load() && (syncSent.GetStoryMessage() != nil || len(syncSent.GetStoryMessageRecipients()) > 0 || syncSent.GetMessage().GetStoryContext() != nil || syncSent.GetEditMessage().GetDataMessage().GetStoryContext() != nil) {
 			log.Debug().Msg("Dropping story sync message as stories are disabled")
+			return true
 		} else if syncSent.GetIsRecipientUpdate() {
 			if isStoryDeletion(syncSent.GetStoryMessageRecipients()) {
 				handlerSuccess = cli.handleEvent(&events.Story{
@@ -1190,6 +1198,24 @@ func (cli *Client) incomingDataMessage(
 			Event: dataMessage,
 		}), true
 	}
+}
+
+func (cli *Client) isStorySenderAllowed(ctx context.Context, senderACI uuid.UUID) bool {
+	if senderACI == cli.Store.ACI {
+		return true
+	}
+	recipient, err := cli.Store.RecipientStore.LoadRecipientByACI(ctx, senderACI)
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Stringer("sender", senderACI).Msg("Failed to check if story sender is whitelisted")
+		return false
+	}
+	if recipient == nil || recipient.ProbablyMessageRequest() {
+		return false
+	}
+	if recipient.Whitelisted != nil {
+		return *recipient.Whitelisted
+	}
+	return recipient.ContactName != "" || recipient.E164 != ""
 }
 
 func isStoryDeletion(recipients []*signalpb.SyncMessage_Sent_StoryMessageRecipient) bool {

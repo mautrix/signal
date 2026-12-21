@@ -176,8 +176,9 @@ func (s *SignalClient) wrapStoriesInfo() *bridgev2.ChatInfo {
 				signalid.MakeUserID(s.Client.Store.ACI): {EventSender: s.makeEventSender(s.Client.Store.ACI)},
 			},
 		},
-		UserLocal:   userLocal,
-		CanBackfill: false,
+		UserLocal:    userLocal,
+		ExtraUpdates: updatePortalSyncMeta,
+		CanBackfill:  false,
 	}
 }
 

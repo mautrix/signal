@@ -77,12 +77,24 @@ func (cli *Client) StorageSync(ctx context.Context) {
 		log.Debug().Uint64("version", cli.storageVersion).Msg("Storage manifest is already up to date")
 		return
 	}
+	var newAccountRecord *signalpb.AccountRecord
 	err = cli.Store.DoContactTxn(ctx, func(ctx context.Context) error {
-		return cli.processStorageInTxn(ctx, update)
+		var txnErr error
+		newAccountRecord, txnErr = cli.processStorageInTxn(ctx, update)
+		return txnErr
 	})
 	if err != nil {
 		log.Err(err).Msg("Failed to process storage update")
 		return
+	}
+	if newAccountRecord != nil {
+		cli.Store.AccountRecord = newAccountRecord
+		newStoriesDisabled := newAccountRecord.GetStoriesDisabled()
+		if cli.storiesDisabled.Swap(newStoriesDisabled) != newStoriesDisabled && cli.ReceiveStories && cli.AuthedWS != nil {
+			log.Info().Bool("stories_disabled", newStoriesDisabled).Msg("Reconnecting authed websocket after stories setting changed")
+			cli.AuthedWS.SetHeader(cli.storiesHeader())
+			cli.AuthedWS.ForceReconnect()
+		}
 	}
 	log.Debug().
 		Uint64("previous_version", cli.storageVersion).
@@ -95,9 +107,10 @@ func (cli *Client) StorageSync(ctx context.Context) {
 	cli.storageRecords = update.KnownRecords
 }
 
-func (cli *Client) processStorageInTxn(ctx context.Context, update *StorageUpdate) error {
+func (cli *Client) processStorageInTxn(ctx context.Context, update *StorageUpdate) (*signalpb.AccountRecord, error) {
 	log := zerolog.Ctx(ctx)
 	var changedContacts []*types.Recipient
+	var newAccountRecord *signalpb.AccountRecord
 	for _, record := range update.NewRecords {
 		switch data := record.StorageRecord.GetRecord().(type) {
 		case *signalpb.StorageRecord_Contact:
@@ -155,7 +168,7 @@ func (cli *Client) processStorageInTxn(ctx context.Context, update *StorageUpdat
 				return
 			})
 			if err != nil {
-				return fmt.Errorf("failed to update contact %s/%s: %w", aci, pni, err)
+				return nil, fmt.Errorf("failed to update contact %s/%s: %w", aci, pni, err)
 			}
 			if topLevelChanged {
 				changedContacts = append(changedContacts, recipient)
@@ -168,29 +181,25 @@ func (cli *Client) processStorageInTxn(ctx context.Context, update *StorageUpdat
 			masterKey := libsignalgo.GroupMasterKey(data.GroupV2.MasterKey)
 			groupID, err := cli.StoreMasterKey(ctx, masterKeyFromBytes(masterKey))
 			if err != nil {
-				return fmt.Errorf("failed to store group master key for %s: %w", groupID, err)
+				return nil, fmt.Errorf("failed to store group master key for %s: %w", groupID, err)
 			}
 			log.Debug().Stringer("group_id", groupID).Msg("Stored group master key from storage service")
 		case *signalpb.StorageRecord_Account:
 			log.Trace().Any("account_record", data.Account).Msg("Found account record")
-			storiesDisabledChanged := cli.Store.AccountRecord.GetStoriesDisabled() != data.Account.GetStoriesDisabled()
-			cli.Store.AccountRecord = data.Account
+			newAccountRecord = data.Account
 			if len(data.Account.ProfileKey) == libsignalgo.ProfileKeyLength {
 				err := cli.Store.RecipientStore.StoreProfileKey(ctx, cli.Store.ACI, libsignalgo.ProfileKey(data.Account.ProfileKey))
 				if err != nil {
-					return fmt.Errorf("failed to store own profile key: %w", err)
+					return nil, fmt.Errorf("failed to store own profile key: %w", err)
 				}
 			}
-			err := cli.Store.DeviceStore.PutDevice(ctx, &cli.Store.DeviceData)
+			deviceData := cli.Store.DeviceData
+			deviceData.AccountRecord = data.Account
+			err := cli.Store.DeviceStore.PutDevice(ctx, &deviceData)
 			if err != nil {
-				return fmt.Errorf("failed to save device after receiving account record: %w", err)
+				return nil, fmt.Errorf("failed to save device after receiving account record: %w", err)
 			}
 			log.Debug().Msg("Saved device after receiving account record")
-			if storiesDisabledChanged && cli.ReceiveStories && cli.AuthedWS != nil {
-				log.Info().Bool("stories_disabled", data.Account.GetStoriesDisabled()).Msg("Reconnecting authed websocket after stories setting changed")
-				cli.AuthedWS.SetHeader(cli.storiesHeader())
-				cli.AuthedWS.ForceReconnect()
-			}
 		case *signalpb.StorageRecord_GroupV1, *signalpb.StorageRecord_StoryDistributionList, *signalpb.StorageRecord_StickerPack,
 			*signalpb.StorageRecord_CallLink, *signalpb.StorageRecord_ChatFolder, *signalpb.StorageRecord_NotificationProfile,
 			*signalpb.StorageRecord_FavoriteSticker:
@@ -205,7 +214,7 @@ func (cli *Client) processStorageInTxn(ctx context.Context, update *StorageUpdat
 			IsFromDB: true,
 		})
 	}
-	return nil
+	return newAccountRecord, nil
 }
 
 type StorageUpdate struct {

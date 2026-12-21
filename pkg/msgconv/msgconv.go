@@ -49,6 +49,7 @@ type MessageConverter struct {
 	LocationFormat string
 	DirectMedia    bool
 	ExtEvPolls     bool
+	EnableStories  bool
 }
 
 func NewMessageConverter(br *bridgev2.Bridge) *MessageConverter {

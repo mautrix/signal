@@ -59,6 +59,7 @@ var signalCaps *event.RoomFeatures
 var signalCapsNoteToSelf *event.RoomFeatures
 var signalCapsDM *event.RoomFeatures
 var signalCapsPNIDM *event.RoomFeatures
+var signalCapsStories *event.RoomFeatures
 var initCapsOnce sync.Once
 
 func initCaps() {
@@ -223,6 +224,11 @@ func initCaps() {
 	signalCapsNoteToSelf.EditMaxAge = nil
 	signalCapsNoteToSelf.DeleteMaxAge = nil
 	signalCapsNoteToSelf.ID = capID() + "+note_to_self"
+
+	signalCapsStories = &event.RoomFeatures{
+		ID:         capID() + "+stories",
+		DeleteChat: true,
+	}
 }
 
 func (s *SignalClient) GetCapabilities(ctx context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
@@ -239,8 +245,6 @@ func (s *SignalClient) GetCapabilities(ctx context.Context, portal *bridgev2.Por
 	}
 	return signalCaps
 }
-
-var signalCapsStories = &event.RoomFeatures{ID: capID() + "+stories"}
 
 var signalGeneralCaps = &bridgev2.NetworkGeneralCapabilities{
 	DisappearingMessages: true,

@@ -73,6 +73,7 @@ func (s *SignalConnector) Init(bridge *bridgev2.Bridge) {
 	s.MsgConv = msgconv.NewMessageConverter(bridge)
 	s.MsgConv.LocationFormat = s.Config.LocationFormat
 	s.MsgConv.ExtEvPolls = s.Config.ExtEvPolls
+	s.MsgConv.EnableStories = s.Config.EnableStories
 	bridge.Commands.(*commands.Processor).AddHandlers(CmdDiscardSenderKey, CmdSubmitChallenge)
 }
 

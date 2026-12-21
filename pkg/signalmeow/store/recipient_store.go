@@ -38,6 +38,7 @@ type RecipientStore interface {
 	MyProfileKey(ctx context.Context) (*libsignalgo.ProfileKey, error)
 
 	LoadAndUpdateRecipient(ctx context.Context, aci, pni uuid.UUID, updater RecipientUpdaterFunc) (*types.Recipient, error)
+	LoadRecipientByACI(ctx context.Context, theirUUID uuid.UUID) (*types.Recipient, error)
 	IsBlocked(ctx context.Context, aci uuid.UUID) (bool, error)
 	LoadRecipientByE164(ctx context.Context, e164 string) (*types.Recipient, error)
 	StoreRecipient(ctx context.Context, recipient *types.Recipient) error

@@ -53,8 +53,16 @@ func (s *SignalClient) handleSignalEvent(rawEvt events.SignalEvent) bool {
 			s.queueProfileRefresh(evt.Info.Sender)
 		}
 		wrapped := &Bv2ChatEvent{ChatEvent: evt, s: s}
-		if msg, ok := evt.Event.(*signalpb.DataMessage); ok && msg.GetIsViewOnce() {
-			s.recentMessageRooms.Push(wrapped.GetID(), wrapped.GetPortalKey())
+		if msg, ok := evt.Event.(*signalpb.DataMessage); ok {
+			if msg.GetIsViewOnce() {
+				s.recentMessageRooms.Push(wrapped.GetID(), wrapped.GetPortalKey())
+			}
+			if (msg.Delete != nil || msg.AdminDelete != nil) && msg.GroupV2 != nil && s.Main.Config.EnableStories {
+				target, err := s.Main.Bridge.DB.Message.GetFirstPartByID(s.Main.Bridge.BackgroundCtx, s.UserLogin.ID, wrapped.GetTargetMessage())
+				if err == nil && target != nil && target.Room == s.makeStoriesPortalKey() {
+					wrapped.storiesPortal = true
+				}
+			}
 		}
 		return s.Main.Bridge.QueueRemoteEvent(s.UserLogin, wrapped).Success
 	case *events.DecryptionError:
@@ -195,7 +203,7 @@ func convertDecryptionError(_ context.Context, _ *bridgev2.Portal, _ bridgev2.Ma
 
 func (s *SignalClient) handleSignalStory(evt *events.Story) bool {
 	ts := time.UnixMilli(int64(evt.Timestamp))
-	if !s.Main.Config.EnableStories || time.Since(ts) > msgconv.StoryLifetime {
+	if !s.Main.Config.EnableStories || (!evt.Deleted && time.Since(ts) > msgconv.StoryLifetime) {
 		return true
 	}
 	storyID := signalid.MakeMessageID(evt.Info.Sender, evt.Timestamp)
@@ -239,7 +247,11 @@ func (s *SignalClient) convertStory(ctx context.Context, portal *bridgev2.Portal
 		}
 		caption = "Story in " + groupName
 	}
-	return s.Main.MsgConv.StoryToMatrix(ctx, s.Client, portal, evt.Info.Sender, intent, evt.Story, evt.Timestamp, caption), nil
+	cm := s.Main.MsgConv.StoryToMatrix(ctx, s.Client, portal, evt.Info.Sender, intent, evt.Story, evt.Timestamp, caption)
+	if cm == nil || len(cm.Parts) == 0 {
+		return nil, bridgev2.ErrIgnoringRemoteEvent
+	}
+	return cm, nil
 }
 
 func (s *SignalClient) handleSignalIdentityChange(evt *events.IdentityChange) {
@@ -282,7 +294,8 @@ func convertIdentityChange(ctx context.Context, portal *bridgev2.Portal, _ bridg
 
 type Bv2ChatEvent struct {
 	*events.ChatEvent
-	s *SignalClient
+	s             *SignalClient
+	storiesPortal bool
 }
 
 var (
@@ -298,7 +311,21 @@ var (
 	_ bridgev2.RemoteEventWithStreamOrder = (*Bv2ChatEvent)(nil)
 )
 
+func (evt *Bv2ChatEvent) isGroupStoryEvent() bool {
+	switch innerEvt := evt.Event.(type) {
+	case *signalpb.DataMessage:
+		return innerEvt.StoryContext != nil && innerEvt.GroupV2 != nil
+	case *signalpb.EditMessage:
+		return innerEvt.GetDataMessage().GetStoryContext() != nil && innerEvt.GetDataMessage().GetGroupV2() != nil
+	default:
+		return false
+	}
+}
+
 func (evt *Bv2ChatEvent) GetType() bridgev2.RemoteEventType {
+	if evt.isGroupStoryEvent() && !evt.s.Main.Config.EnableStories {
+		return bridgev2.RemoteEventUnknown
+	}
 	switch innerEvt := evt.Event.(type) {
 	case *signalpb.DataMessage:
 		switch {
@@ -308,7 +335,7 @@ func (evt *Bv2ChatEvent) GetType() bridgev2.RemoteEventType {
 			innerEvt.GetRequiredProtocolVersion() > uint32(signalpb.DataMessage_CURRENT),
 			innerEvt.GetFlags()&uint32(signalpb.DataMessage_EXPIRATION_TIMER_UPDATE) != 0:
 			return bridgev2.RemoteEventMessage
-		case innerEvt.Reaction != nil && innerEvt.StoryContext != nil:
+		case innerEvt.Reaction != nil && innerEvt.StoryContext != nil && innerEvt.GroupV2 == nil:
 			if innerEvt.Reaction.GetRemove() {
 				return bridgev2.RemoteEventUnknown
 			}
@@ -361,7 +388,7 @@ func (evt *Bv2ChatEvent) GetChatInfoChange(ctx context.Context, portal *bridgev2
 
 func (evt *Bv2ChatEvent) PreHandle(ctx context.Context, portal *bridgev2.Portal) {
 	dataMsg, ok := evt.Event.(*signalpb.DataMessage)
-	if !ok || dataMsg.GroupV2 == nil {
+	if !ok || dataMsg.GroupV2 == nil || portal.ID == signalid.StoriesPortalID {
 		return
 	}
 	portalMeta := portal.Metadata.(*signalid.PortalMetadata)
@@ -386,6 +413,9 @@ func (evt *Bv2ChatEvent) GetTimeout() time.Duration {
 }
 
 func (evt *Bv2ChatEvent) GetPortalKey() networkid.PortalKey {
+	if evt.storiesPortal || evt.isGroupStoryEvent() {
+		return evt.s.makeStoriesPortalKey()
+	}
 	return evt.s.makePortalKey(evt.Info.ChatID)
 }
 
@@ -456,6 +486,10 @@ func (evt *Bv2ChatEvent) GetTargetMessage() networkid.MessageID {
 		case innerEvt.Reaction != nil:
 			targetAuthorACI, _ = signalmeow.ParseStringOrBinaryUUID(innerEvt.Reaction.GetTargetAuthorAci(), innerEvt.Reaction.GetTargetAuthorAciBinary())
 			targetSentTS = innerEvt.Reaction.GetTargetSentTimestamp()
+			if innerEvt.StoryContext != nil && (targetSentTS == 0 || targetAuthorACI == uuid.Nil) {
+				targetAuthorACI, _ = signalmeow.ParseStringOrBinaryUUID(innerEvt.StoryContext.GetAuthorAci(), innerEvt.StoryContext.GetAuthorAciBinary())
+				targetSentTS = innerEvt.StoryContext.GetSentTimestamp()
+			}
 		case innerEvt.Delete != nil:
 			targetSentTS = innerEvt.Delete.GetTargetSentTimestamp()
 		case innerEvt.AdminDelete != nil:
@@ -507,7 +541,7 @@ func (evt *Bv2ChatEvent) ConvertMessage(ctx context.Context, portal *bridgev2.Po
 
 	if converted.Disappear.Type != "" {
 		evtTS := evt.GetTimestamp()
-		if !dataMsg.GetIsViewOnce() && (dataMsg.StoryContext == nil || dataMsg.GroupV2 == nil) {
+		if !dataMsg.GetIsViewOnce() && portal.ID != signalid.StoriesPortalID {
 			portal.UpdateDisappearingSetting(ctx, converted.Disappear, bridgev2.UpdateDisappearingSettingOpts{
 				Sender:     intent,
 				Timestamp:  evtTS,
@@ -516,7 +550,7 @@ func (evt *Bv2ChatEvent) ConvertMessage(ctx context.Context, portal *bridgev2.Po
 				SendNotice: true,
 			})
 		}
-		if evt.Info.Sender == evt.s.Client.Store.ACI {
+		if evt.Info.Sender == evt.s.Client.Store.ACI && converted.Disappear.DisappearAt.IsZero() {
 			converted.Disappear.DisappearAt = evtTS.Add(converted.Disappear.Timer)
 		}
 	}
