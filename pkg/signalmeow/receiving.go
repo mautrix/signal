@@ -628,7 +628,7 @@ func (cli *Client) handleDecryptedResult(
 		return nil
 	}
 	isGroupStory := rawContent.GetStoryMessage().GetGroup() != nil || rawContent.GetDataMessage().GetGroupV2() != nil || rawContent.GetEditMessage().GetDataMessage().GetGroupV2() != nil
-	if (isStory || isStoryReply) && !isGroupStory && !cli.isStorySenderAllowed(ctx, theirServiceID.UUID) {
+	if cli.ReceiveStories && isStory && !isGroupStory && !cli.isStorySenderAllowed(ctx, theirServiceID.UUID) {
 		log.Debug().Stringer("sender", theirServiceID).Msg("Dropping story message from non-whitelisted sender")
 		return nil
 	}

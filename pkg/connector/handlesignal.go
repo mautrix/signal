@@ -312,6 +312,9 @@ var (
 )
 
 func (evt *Bv2ChatEvent) isGroupStoryEvent() bool {
+	if !evt.s.Main.Config.EnableStories {
+		return false
+	}
 	switch innerEvt := evt.Event.(type) {
 	case *signalpb.DataMessage:
 		return innerEvt.StoryContext != nil && innerEvt.GroupV2 != nil
@@ -323,9 +326,6 @@ func (evt *Bv2ChatEvent) isGroupStoryEvent() bool {
 }
 
 func (evt *Bv2ChatEvent) GetType() bridgev2.RemoteEventType {
-	if evt.isGroupStoryEvent() && !evt.s.Main.Config.EnableStories {
-		return bridgev2.RemoteEventUnknown
-	}
 	switch innerEvt := evt.Event.(type) {
 	case *signalpb.DataMessage:
 		switch {
@@ -335,7 +335,7 @@ func (evt *Bv2ChatEvent) GetType() bridgev2.RemoteEventType {
 			innerEvt.GetRequiredProtocolVersion() > uint32(signalpb.DataMessage_CURRENT),
 			innerEvt.GetFlags()&uint32(signalpb.DataMessage_EXPIRATION_TIMER_UPDATE) != 0:
 			return bridgev2.RemoteEventMessage
-		case innerEvt.Reaction != nil && innerEvt.StoryContext != nil && innerEvt.GroupV2 == nil:
+		case innerEvt.Reaction != nil && innerEvt.StoryContext != nil && !evt.isGroupStoryEvent():
 			if innerEvt.Reaction.GetRemove() {
 				return bridgev2.RemoteEventUnknown
 			}
@@ -541,7 +541,7 @@ func (evt *Bv2ChatEvent) ConvertMessage(ctx context.Context, portal *bridgev2.Po
 
 	if converted.Disappear.Type != "" {
 		evtTS := evt.GetTimestamp()
-		if !dataMsg.GetIsViewOnce() && portal.ID != signalid.StoriesPortalID {
+		if !dataMsg.GetIsViewOnce() && portal.ID != signalid.StoriesPortalID && (dataMsg.StoryContext == nil || dataMsg.GroupV2 == nil) {
 			portal.UpdateDisappearingSetting(ctx, converted.Disappear, bridgev2.UpdateDisappearingSettingOpts{
 				Sender:     intent,
 				Timestamp:  evtTS,

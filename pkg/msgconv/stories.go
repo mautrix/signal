@@ -104,7 +104,7 @@ func (mc *MessageConverter) convertStoryContextToMatrix(
 	var stickerPrefix string
 	if !inStoriesRoom {
 		whose := "a story"
-		if storyAuthor == client.Store.ACI && sender != client.Store.ACI {
+		if portal.RoomType == database.RoomTypeDM && storyAuthor == client.Store.ACI && sender != client.Store.ACI {
 			whose = "your story"
 		}
 		if dm.Reaction != nil {
