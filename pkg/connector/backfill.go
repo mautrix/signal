@@ -44,6 +44,9 @@ func tryCastUUID(b []byte) uuid.UUID {
 }
 
 func (s *SignalClient) FetchMessages(ctx context.Context, params bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
+	if params.Portal.ID == signalid.StoriesPortalID {
+		return nil, nil
+	}
 	if !s.IsLoggedIn() {
 		return nil, bridgev2.ErrNotLoggedIn
 	}

@@ -64,7 +64,7 @@ func (mc *MessageConverter) ToSignal(
 	dm := &signalpb.DataMessage{
 		Preview: mc.convertURLPreviewToSignal(ctx, content),
 	}
-	if replyTo != nil {
+	if replyTo != nil && replyTo.Room == portal.PortalKey {
 		authorACI, messageID, err := signalid.ParseMessageID(replyTo.ID)
 		if err == nil {
 			dm.Quote = &signalpb.DataMessage_Quote{

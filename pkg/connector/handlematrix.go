@@ -63,6 +63,9 @@ var (
 )
 
 func (s *SignalClient) sendMessage(ctx context.Context, portalID networkid.PortalID, content *signalpb.Content) error {
+	if portalID == signalid.StoriesPortalID {
+		return errStoriesReadOnly
+	}
 	userID, groupID, err := signalid.ParsePortalID(portalID)
 	if err != nil {
 		return err
@@ -143,6 +146,9 @@ func (s *SignalClient) checkAnnouncementsOnly(ctx context.Context, portal *bridg
 }
 
 func (s *SignalClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (message *bridgev2.MatrixMessageResponse, err error) {
+	if msg.Portal.ID == signalid.StoriesPortalID {
+		return nil, errStoriesReadOnly
+	}
 	if err = s.checkAnnouncementsOnly(ctx, msg.Portal); err != nil {
 		return nil, err
 	}
@@ -207,6 +213,9 @@ func (s *SignalClient) HandleMatrixViewLimitedMedia(ctx context.Context, msg *br
 }
 
 func (s *SignalClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixEdit) error {
+	if msg.Portal.ID == signalid.StoriesPortalID {
+		return errStoriesReadOnly
+	}
 	if msg.Content.BeeperViewLimited != nil || msg.EditTarget.Metadata.(*signalid.MessageMetadata).ViewOnce {
 		return fmt.Errorf("%w of view-once media", bridgev2.ErrEditsNotSupported)
 	}
@@ -282,6 +291,9 @@ func saveEditStub(ctx context.Context, bridge *bridgev2.Bridge, prevID networkid
 }
 
 func (s *SignalClient) PreHandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (bridgev2.MatrixReactionPreResponse, error) {
+	if msg.Portal.ID == signalid.StoriesPortalID {
+		return bridgev2.MatrixReactionPreResponse{}, errStoriesReadOnly
+	}
 	return bridgev2.MatrixReactionPreResponse{
 		SenderID: signalid.MakeUserID(s.Client.Store.ACI),
 		EmojiID:  "",
@@ -331,6 +343,9 @@ func (s *SignalClient) HandleMatrixReactionRemove(ctx context.Context, msg *brid
 }
 
 func (s *SignalClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
+	if msg.Portal.ID == signalid.StoriesPortalID {
+		return errStoriesReadOnly
+	}
 	targetAuthorACI, targetSentTimestamp, err := signalid.ParseMessageID(msg.TargetMessage.ID)
 	if err != nil {
 		return fmt.Errorf("failed to parse target message ID: %w", err)
@@ -376,7 +391,7 @@ func (s *SignalClient) isGroupAdmin(ctx context.Context, portal *bridgev2.Portal
 }
 
 func (s *SignalClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridgev2.MatrixReadReceipt) error {
-	if !receipt.ReadUpTo.After(receipt.LastRead) {
+	if receipt.Portal.ID == signalid.StoriesPortalID || !receipt.ReadUpTo.After(receipt.LastRead) {
 		return nil
 	}
 	if receipt.LastRead.IsZero() {
@@ -428,6 +443,9 @@ func (s *SignalClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bri
 }
 
 func (s *SignalClient) HandleMatrixTyping(ctx context.Context, typing *bridgev2.MatrixTyping) error {
+	if typing.Portal.ID == signalid.StoriesPortalID {
+		return nil
+	}
 	userID, groupID, err := signalid.ParsePortalID(typing.Portal.ID)
 	if err != nil {
 		return err
@@ -448,6 +466,9 @@ func (s *SignalClient) HandleMatrixTyping(ctx context.Context, typing *bridgev2.
 }
 
 func (s *SignalClient) handleMatrixRoomMeta(ctx context.Context, portal *bridgev2.Portal, gc *signalmeow.GroupChange, postUpdatePortal func()) (bool, error) {
+	if portal.ID == signalid.StoriesPortalID {
+		return false, nil
+	}
 	_, groupID, err := signalid.ParsePortalID(portal.ID)
 	if err != nil || groupID == "" {
 		return false, err
@@ -483,6 +504,9 @@ func (s *SignalClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.M
 }
 
 func (s *SignalClient) HandleMatrixRoomAvatar(ctx context.Context, msg *bridgev2.MatrixRoomAvatar) (bool, error) {
+	if msg.Portal.ID == signalid.StoriesPortalID {
+		return false, nil
+	}
 	_, groupID, err := signalid.ParsePortalID(msg.Portal.ID)
 	if err != nil || groupID == "" {
 		return false, err
@@ -515,7 +539,7 @@ func (s *SignalClient) HandleMatrixRoomTopic(ctx context.Context, msg *bridgev2.
 }
 
 func (s *SignalClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.MatrixMembershipChange) (*bridgev2.MatrixMembershipResult, error) {
-	if msg.Type.IsSelf && msg.OrigSender != nil {
+	if (msg.Type.IsSelf && msg.OrigSender != nil) || msg.Portal.ID == signalid.StoriesPortalID {
 		return nil, nil
 	}
 	var targetIntent bridgev2.MatrixAPI
@@ -699,7 +723,7 @@ func hasAdminChanged(plc *bridgev2.SinglePowerLevelChange) bool {
 }
 
 func (s *SignalClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev2.MatrixPowerLevelChange) (bool, error) {
-	if msg.Portal.RoomType == database.RoomTypeDM {
+	if msg.Portal.RoomType == database.RoomTypeDM || msg.Portal.ID == signalid.StoriesPortalID {
 		return false, nil
 	}
 	gc := &signalmeow.GroupChange{}
@@ -739,7 +763,7 @@ func (s *SignalClient) HandleMatrixPowerLevels(ctx context.Context, msg *bridgev
 }
 
 func (s *SignalClient) HandleMatrixViewingChat(ctx context.Context, msg *bridgev2.MatrixViewingChat) error {
-	if msg.Portal == nil {
+	if msg.Portal == nil || msg.Portal.ID == signalid.StoriesPortalID {
 		return nil
 	}
 
@@ -790,6 +814,9 @@ func (s *SignalClient) HandleMatrixViewingChat(ctx context.Context, msg *bridgev
 }
 
 func (s *SignalClient) HandleMatrixDisappearingTimer(ctx context.Context, msg *bridgev2.MatrixDisappearingTimer) (bool, error) {
+	if msg.Portal.ID == signalid.StoriesPortalID {
+		return false, errStoriesReadOnly
+	}
 	if msg.Content.Type != event.DisappearingTypeAfterRead && msg.Content.Timer.Duration != 0 {
 		return false, errUnsupportedDisappearingType
 	}
@@ -826,6 +853,9 @@ func (s *SignalClient) HandleMatrixDisappearingTimer(ctx context.Context, msg *b
 }
 
 func (s *SignalClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev2.MatrixDeleteChat) error {
+	if msg.Portal.ID == signalid.StoriesPortalID {
+		return nil
+	}
 	userID, groupID, err := signalid.ParsePortalID(msg.Portal.ID)
 	if err != nil {
 		return fmt.Errorf("failed to parse portal ID: %w", err)
@@ -965,6 +995,9 @@ func (s *SignalClient) HandleMatrixPollStart(ctx context.Context, msg *bridgev2.
 }
 
 func (s *SignalClient) HandleMatrixPollVote(ctx context.Context, msg *bridgev2.MatrixPollVote) (*bridgev2.MatrixMessageResponse, error) {
+	if msg.Portal.ID == signalid.StoriesPortalID {
+		return nil, errStoriesReadOnly
+	}
 	senderACI, msgTS, err := signalid.ParseMessageID(msg.VoteTo.ID)
 	if err != nil {
 		return nil, err
@@ -1036,6 +1069,9 @@ func (s *SignalClient) syncMessageRequestResponse(
 }
 
 func (s *SignalClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *bridgev2.MatrixAcceptMessageRequest) error {
+	if msg.Portal.ID == signalid.StoriesPortalID {
+		return errStoriesReadOnly
+	}
 	userID, _, err := signalid.ParsePortalID(msg.Portal.ID)
 	if err != nil {
 		return err
@@ -1081,6 +1117,9 @@ func (s *SignalClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg
 func (s *SignalClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.MatrixBlockUser) error {
 	if s.Client == nil {
 		return bridgev2.ErrNotLoggedIn
+	}
+	if msg.Portal.ID == signalid.StoriesPortalID {
+		return errStoriesReadOnly
 	}
 	userID, groupID, err := signalid.ParsePortalID(msg.Portal.ID)
 	if err != nil {

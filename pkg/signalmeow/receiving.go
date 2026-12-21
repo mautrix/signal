@@ -621,6 +621,18 @@ func (cli *Client) handleDecryptedResult(
 		}
 	}
 
+	isStory := rawContent.GetStoryMessage() != nil
+	isStoryReply := rawContent.GetDataMessage().GetStoryContext() != nil || rawContent.GetEditMessage().GetDataMessage().GetStoryContext() != nil
+	if cli.storiesDisabled.Load() && (isStory || isStoryReply) {
+		log.Debug().Msg("Dropping story message as stories are disabled")
+		return nil
+	}
+	isGroupStory := rawContent.GetStoryMessage().GetGroup() != nil || rawContent.GetDataMessage().GetGroupV2() != nil || rawContent.GetEditMessage().GetDataMessage().GetGroupV2() != nil
+	if cli.ReceiveStories && isStory && !isGroupStory && !cli.isStorySenderAllowed(ctx, theirServiceID.UUID) {
+		log.Debug().Stringer("sender", theirServiceID).Msg("Dropping story message from non-whitelisted sender")
+		return nil
+	}
+
 	isBlocked, err := cli.Store.RecipientStore.IsBlocked(ctx, theirServiceID.UUID)
 	if err != nil {
 		log.Err(err).Stringer("sender", theirServiceID).Msg("Failed to check if sender is blocked")
@@ -635,10 +647,18 @@ func (cli *Client) handleDecryptedResult(
 		}
 		return nil
 	case *signalpb.Content_DataMessage:
-		handlerSuccess, sendDeliveryReceipt = cli.incomingDataMessage(
-			ctx, content.DataMessage, theirServiceID.UUID, theirServiceID, envelope.GetServerTimestamp(), isBlocked, envelope,
-		)
-		deliveryReceiptTS = content.DataMessage.GetTimestamp()
+		if envelope.GetStory() && content.DataMessage.GetDelete() != nil {
+			handlerSuccess = cli.handleEvent(&events.Story{
+				Info:      events.MessageInfo{Sender: theirServiceID.UUID, ServerTimestamp: envelope.GetServerTimestamp()},
+				Timestamp: content.DataMessage.GetDelete().GetTargetSentTimestamp(),
+				Deleted:   true,
+			})
+		} else {
+			handlerSuccess, sendDeliveryReceipt = cli.incomingDataMessage(
+				ctx, content.DataMessage, theirServiceID.UUID, theirServiceID, envelope.GetServerTimestamp(), isBlocked, envelope,
+			)
+			deliveryReceiptTS = content.DataMessage.GetTimestamp()
+		}
 	case *signalpb.Content_EditMessage:
 		handlerSuccess, sendDeliveryReceipt = cli.incomingEditMessage(
 			ctx, content.EditMessage, theirServiceID.UUID, theirServiceID, envelope.GetServerTimestamp(), isBlocked,
@@ -689,7 +709,7 @@ func (cli *Client) handleDecryptedResult(
 	case *signalpb.Content_NullMessage:
 		// This is intentionally ignored
 	case *signalpb.Content_StoryMessage:
-		// This is also ignored for now
+		handlerSuccess = cli.incomingStoryMessage(ctx, content.StoryMessage, theirServiceID.UUID, envelope.GetClientTimestamp(), envelope.GetServerTimestamp(), isBlocked)
 	default:
 		if rawContent.PniSignatureMessage == nil && rawContent.SenderKeyDistributionMessage == nil {
 			log.Warn().Type("content_type", content).Msg("Unrecognized message content type")
@@ -767,6 +787,20 @@ func (cli *Client) handleSyncMessage(ctx context.Context, msg *signalpb.SyncMess
 		}
 	case *signalpb.SyncMessage_Sent_:
 		syncSent := content.Sent
+		if cli.storiesDisabled.Load() && (syncSent.GetStoryMessage() != nil || len(syncSent.GetStoryMessageRecipients()) > 0 || syncSent.GetMessage().GetStoryContext() != nil || syncSent.GetEditMessage().GetDataMessage().GetStoryContext() != nil) {
+			log.Debug().Msg("Dropping story sync message as stories are disabled")
+			return true
+		} else if syncSent.GetIsRecipientUpdate() {
+			if isStoryDeletion(syncSent.GetStoryMessageRecipients()) {
+				handlerSuccess = cli.handleEvent(&events.Story{
+					Info:      events.MessageInfo{Sender: cli.Store.ACI, ServerTimestamp: envelope.GetServerTimestamp()},
+					Timestamp: syncSent.GetTimestamp(),
+					Deleted:   true,
+				})
+			}
+		} else if syncSent.GetStoryMessage() != nil {
+			handlerSuccess = cli.incomingStoryMessage(ctx, syncSent.GetStoryMessage(), cli.Store.ACI, syncSent.GetTimestamp(), envelope.GetServerTimestamp(), false)
+		}
 		if syncSent.GetMessage() != nil || syncSent.GetEditMessage() != nil {
 			syncDestinationServiceID, err := ParseStringOrBinaryServiceID(syncSent.GetDestinationServiceId(), syncSent.GetDestinationServiceIdBinary())
 			if err != nil && !errors.Is(err, ErrEmptyUUIDInput) {
@@ -1164,6 +1198,76 @@ func (cli *Client) incomingDataMessage(
 			Event: dataMessage,
 		}), true
 	}
+}
+
+func (cli *Client) isStorySenderAllowed(ctx context.Context, senderACI uuid.UUID) bool {
+	if senderACI == cli.Store.ACI {
+		return true
+	}
+	recipient, err := cli.Store.RecipientStore.LoadRecipientByACI(ctx, senderACI)
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Stringer("sender", senderACI).Msg("Failed to check if story sender is whitelisted")
+		return false
+	}
+	if recipient == nil || recipient.ProbablyMessageRequest() {
+		return false
+	}
+	if recipient.Whitelisted != nil {
+		return *recipient.Whitelisted
+	}
+	return recipient.ContactName != "" || recipient.E164 != ""
+}
+
+func isStoryDeletion(recipients []*signalpb.SyncMessage_Sent_StoryMessageRecipient) bool {
+	if len(recipients) == 0 {
+		return false
+	}
+	for _, recipient := range recipients {
+		if len(recipient.GetDistributionListIds()) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (cli *Client) incomingStoryMessage(
+	ctx context.Context,
+	story *signalpb.StoryMessage,
+	senderACI uuid.UUID,
+	timestamp, serverTimestamp uint64,
+	isBlocked bool,
+) bool {
+	if isBlocked {
+		return true
+	}
+	if len(story.ProfileKey) == libsignalgo.ProfileKeyLength && senderACI != cli.Store.ACI {
+		err := cli.storeProfileKey(ctx, senderACI, libsignalgo.ProfileKey(story.ProfileKey))
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to store profile key from story")
+		}
+	}
+	var groupID types.GroupIdentifier
+	if story.GetGroup() != nil {
+		if len(story.GetGroup().GetMasterKey()) != libsignalgo.GroupMasterKeyLength {
+			zerolog.Ctx(ctx).Warn().Msg("Unexpected group master key length in story")
+			return true
+		}
+		var err error
+		groupID, err = cli.StoreMasterKey(ctx, masterKeyFromBytes(libsignalgo.GroupMasterKey(story.GetGroup().GetMasterKey())))
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to store group master key from story")
+			return false
+		}
+	}
+	return cli.handleEvent(&events.Story{
+		Info: events.MessageInfo{
+			Sender:          senderACI,
+			ChatID:          string(groupID),
+			ServerTimestamp: serverTimestamp,
+		},
+		Timestamp: timestamp,
+		Story:     story,
+	})
 }
 
 func (cli *Client) sendDeliveryReceipts(ctx context.Context, deliveredTimestamps []uint64, senderUUID uuid.UUID) error {
