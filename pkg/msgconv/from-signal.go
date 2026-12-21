@@ -273,6 +273,10 @@ func (mc *MessageConverter) ConvertDisappearingTimerChangeToMatrix(
 	if isBackfill {
 		return part
 	}
+	if _, groupID, err := signalid.ParsePortalID(portal.ID); err == nil && groupID != "" {
+		part.DontBridge = true
+		return part
+	}
 	portalMeta := portal.Metadata.(*signalid.PortalMetadata)
 	if timerVersion != nil && portalMeta.ExpirationTimerVersion > *timerVersion {
 		zerolog.Ctx(ctx).Warn().
@@ -912,7 +916,7 @@ func (mc *MessageConverter) convertPollVoteToMatrix(ctx context.Context, senderA
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to get poll vote target message")
 		return invalidPollVote
-	} else if pollMessage == nil {
+	} else if pollMessage == nil || pollMessage.Room != getPortal(ctx).PortalKey {
 		zerolog.Ctx(ctx).Warn().Msg("Poll vote target message not found")
 		return invalidPollVote
 	}

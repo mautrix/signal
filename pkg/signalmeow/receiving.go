@@ -655,9 +655,16 @@ func (cli *Client) handleDecryptedResult(
 		})
 	case *signalpb.Content_TypingMessage:
 		var groupID types.GroupIdentifier
-		if len(content.TypingMessage.GetGroupId()) == libsignalgo.GroupIdentifierLength {
-			gidBytes := content.TypingMessage.GetGroupId()
-			groupID = types.GroupIdentifier(base64.StdEncoding.EncodeToString(gidBytes))
+		if rawGroupID := content.TypingMessage.GetGroupId(); len(rawGroupID) > 0 {
+			if len(rawGroupID) != libsignalgo.GroupIdentifierLength {
+				log.Warn().Int("group_id_length", len(rawGroupID)).Msg("Dropping typing message with invalid group ID length")
+				return nil
+			}
+			groupID = types.GroupIdentifier(base64.StdEncoding.EncodeToString(rawGroupID))
+			group, _, ok := cli.authorizeGroupSender(ctx, groupID, "", 0, theirServiceID.UUID)
+			if !ok || (group.AnnouncementsOnly && !group.IsAdmin(theirServiceID.UUID)) {
+				return nil
+			}
 		}
 		if !isBlocked || groupID != "" {
 			// No handler success check here, nobody cares if typing notifications are dropped
@@ -804,9 +811,9 @@ func (cli *Client) handleSyncMessage(ctx context.Context, msg *signalpb.SyncMess
 				log.Warn().Msg("sync message sent destination is nil")
 			} else if syncSent.Message != nil {
 				// TODO handle expiration start ts, and maybe the sync message ts?
-				cli.incomingDataMessage(ctx, syncSent.Message, cli.Store.ACI, syncDestinationServiceID, envelope.GetServerTimestamp(), false, nil)
+				handlerSuccess, _ = cli.incomingDataMessage(ctx, syncSent.Message, cli.Store.ACI, syncDestinationServiceID, envelope.GetServerTimestamp(), false, nil)
 			} else if syncSent.EditMessage != nil {
-				cli.incomingEditMessage(ctx, syncSent.EditMessage, cli.Store.ACI, syncDestinationServiceID, envelope.GetServerTimestamp(), false)
+				handlerSuccess, _ = cli.incomingEditMessage(ctx, syncSent.EditMessage, cli.Store.ACI, syncDestinationServiceID, envelope.GetServerTimestamp(), false)
 			}
 		}
 	case *signalpb.SyncMessage_Contacts_:
@@ -1046,6 +1053,198 @@ func (cli *Client) handlePNISignatureMessage(ctx context.Context, sender libsign
 	return nil
 }
 
+func isPermanentGroupAuthError(err error) bool {
+	return errors.Is(err, AuthorizationFailedError) || errors.Is(err, NotFoundError) || errors.Is(err, ErrGroupMasterKeyNotFound)
+}
+
+func (cli *Client) isSelfServiceID(id libsignalgo.ServiceID) bool {
+	return (id.Type == libsignalgo.ServiceIDTypeACI && id.UUID == cli.Store.ACI) ||
+		(cli.Store.PNI != uuid.Nil && id.Type == libsignalgo.ServiceIDTypePNI && id.UUID == cli.Store.PNI)
+}
+
+func (cli *Client) isSelfInGroup(group *Group) bool {
+	return group != nil && (group.IsMember(cli.Store.ACI) || group.IsPendingMember(cli.Store.ACI, cli.Store.PNI))
+}
+
+func (cli *Client) isSelfAddedInGroupChange(change *GroupChange) bool {
+	for _, added := range change.AddMembers {
+		if added != nil && added.ACI == cli.Store.ACI {
+			return true
+		}
+	}
+	for _, added := range change.AddPendingMembers {
+		if added != nil && cli.isSelfServiceID(added.ServiceID) {
+			return true
+		}
+	}
+	for _, promo := range change.PromoteRequestingMembers {
+		if promo != nil && promo.ACI == cli.Store.ACI {
+			return true
+		}
+	}
+	for _, promo := range change.PromotePendingMembers {
+		if promo != nil && promo.ACI == cli.Store.ACI {
+			return true
+		}
+	}
+	for _, promo := range change.PromotePendingPniAciMembers {
+		if promo != nil && promo.ACI == cli.Store.ACI {
+			return true
+		}
+	}
+	return false
+}
+
+func (cli *Client) isSelfRemovedOrTerminated(change *GroupChange) bool {
+	if change.TerminateGroup {
+		return true
+	}
+	for _, deleted := range change.DeleteMembers {
+		if deleted != nil && *deleted == cli.Store.ACI {
+			return true
+		}
+	}
+	for _, deleted := range change.DeletePendingMembers {
+		if deleted != nil && cli.isSelfServiceID(*deleted) {
+			return true
+		}
+	}
+	for _, banned := range change.AddBannedMembers {
+		if banned != nil && cli.isSelfServiceID(banned.ServiceID) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDisallowedAnnouncementOnlyContent(dm *signalpb.DataMessage) bool {
+	return dm.Body != nil ||
+		len(dm.Attachments) > 0 ||
+		len(dm.Contact) > 0 ||
+		dm.Sticker != nil ||
+		dm.Payment != nil ||
+		dm.GiftBadge != nil ||
+		dm.PollCreate != nil ||
+		dm.PollTerminate != nil ||
+		dm.PinMessage != nil ||
+		dm.UnpinMessage != nil ||
+		dm.AdminDelete != nil ||
+		dm.GroupCallUpdate != nil ||
+		dm.GetIsViewOnce() ||
+		dm.GetRequiredProtocolVersion() > uint32(signalpb.DataMessage_CURRENT) ||
+		dm.GetFlags()&uint32(signalpb.DataMessage_EXPIRATION_TIMER_UPDATE) != 0
+}
+
+func (cli *Client) hasKnownGroup(ctx context.Context, gid types.GroupIdentifier) (bool, error) {
+	if _, _, ok := cli.GroupCache.Get(gid); ok {
+		return true, nil
+	}
+	mk, err := cli.Store.GroupStore.MasterKeyFromGroupIdentifier(ctx, gid)
+	if err != nil {
+		return false, err
+	}
+	return mk != "", nil
+}
+
+func (cli *Client) retrieveGroupForReceive(
+	ctx context.Context,
+	gid types.GroupIdentifier,
+	masterKey types.SerializedGroupMasterKey,
+	minRevision uint32,
+) (*Group, error) {
+	if cached, ok := cli.GroupCache.GetForRevision(gid, minRevision); ok {
+		return cached, nil
+	}
+	if cli.GroupCache.IsUnauthorized(gid) {
+		return nil, AuthorizationFailedError
+	}
+	var err error
+	if masterKey == "" {
+		masterKey, err = cli.Store.GroupStore.MasterKeyFromGroupIdentifier(ctx, gid)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get group master key: %w", err)
+		} else if masterKey == "" {
+			return nil, fmt.Errorf("%w for %s", ErrGroupMasterKeyNotFound, gid)
+		}
+	}
+	group, err := cli.fetchGroupWithMasterKey(ctx, masterKey)
+	if err != nil {
+		if errors.Is(err, AuthorizationFailedError) || errors.Is(err, NotFoundError) {
+			cli.GroupCache.MarkUnauthorized(gid)
+		}
+		return nil, err
+	}
+	if group.Revision < minRevision {
+		cli.GroupCache.BlockRefetch(gid)
+	}
+	if cli.isSelfInGroup(group) {
+		if err = cli.Store.GroupStore.StoreMasterKey(ctx, gid, masterKey); err != nil {
+			return nil, fmt.Errorf("StoreMasterKey error: %w", err)
+		}
+	}
+	return group, nil
+}
+
+func (cli *Client) authorizeGroupSender(
+	ctx context.Context,
+	gid types.GroupIdentifier,
+	masterKey types.SerializedGroupMasterKey,
+	minRevision uint32,
+	sender uuid.UUID,
+) (group *Group, retry bool, ok bool) {
+	log := zerolog.Ctx(ctx)
+	group, err := cli.retrieveGroupForReceive(ctx, gid, masterKey, minRevision)
+	if err != nil {
+		if isPermanentGroupAuthError(err) {
+			log.Warn().Err(err).Stringer("group_id", gid).Msg("Dropping group event for unauthorized group")
+			return nil, false, false
+		}
+		log.Err(err).Stringer("group_id", gid).Msg("Failed to retrieve group for incoming event")
+		return nil, true, false
+	}
+	if !cli.isSelfInGroup(group) {
+		log.Warn().Stringer("group_id", gid).Msg("Dropping group event for group we are not a member of")
+		return nil, false, false
+	}
+	if !group.IsMember(sender) {
+		log.Warn().Stringer("group_id", gid).Stringer("sender", sender).Msg("Dropping group event from non-member")
+		return nil, false, false
+	}
+	if group.Terminated {
+		log.Warn().Stringer("group_id", gid).Msg("Dropping group event for terminated group")
+		return nil, false, false
+	}
+	return group, false, true
+}
+
+func (cli *Client) checkGroupDataMessagePermissions(
+	ctx context.Context,
+	group *Group,
+	dataMessage *signalpb.DataMessage,
+	sender uuid.UUID,
+) bool {
+	log := zerolog.Ctx(ctx)
+	if dataMessage.GetFlags()&uint32(signalpb.DataMessage_EXPIRATION_TIMER_UPDATE) != 0 {
+		log.Warn().Stringer("group_id", group.GroupIdentifier).Msg("Dropping expiration timer update data message in group")
+		return false
+	}
+	if dataMessage.AdminDelete != nil && !group.IsAdmin(sender) {
+		log.Warn().Stringer("group_id", group.GroupIdentifier).Stringer("sender", sender).Msg("Dropping admin delete from non-admin")
+		return false
+	}
+	if (dataMessage.PinMessage != nil || dataMessage.UnpinMessage != nil) &&
+		group.AccessControl != nil && group.AccessControl.Attributes == AccessControl_ADMINISTRATOR &&
+		!group.IsAdmin(sender) {
+		log.Warn().Stringer("group_id", group.GroupIdentifier).Stringer("sender", sender).Msg("Dropping pin change from non-admin")
+		return false
+	}
+	if group.AnnouncementsOnly && !group.IsAdmin(sender) && hasDisallowedAnnouncementOnlyContent(dataMessage) {
+		log.Warn().Stringer("group_id", group.GroupIdentifier).Stringer("sender", sender).Msg("Dropping disallowed message from non-admin in announcement-only group")
+		return false
+	}
+	return true
+}
+
 func (cli *Client) incomingEditMessage(
 	ctx context.Context,
 	editMessage *signalpb.EditMessage,
@@ -1054,12 +1253,20 @@ func (cli *Client) incomingEditMessage(
 	serverTimestamp uint64,
 	isBlocked bool,
 ) (handlerSuccess, sendDeliveryReceipt bool) {
-	// If it's a group message, get the ID and invalidate cache if necessary
+	dataMessage := editMessage.GetDataMessage()
+	if dataMessage == nil {
+		zerolog.Ctx(ctx).Warn().Msg("Dropping edit message without data message")
+		return true, false
+	}
+	if dataMessage.GetFlags()&uint32(signalpb.DataMessage_EXPIRATION_TIMER_UPDATE) != 0 {
+		zerolog.Ctx(ctx).Warn().Msg("Dropping edit message with expiration timer update flag")
+		return true, false
+	}
+	// If it's a group message, verify membership before emitting
 	var groupID types.GroupIdentifier
 	var groupRevision uint32
-	if editMessage.GetDataMessage().GetGroupV2() != nil {
-		// Pull out the master key then store it ASAP - we should pass around GroupIdentifier
-		groupMasterKeyBytes := editMessage.GetDataMessage().GetGroupV2().GetMasterKey()
+	if gv2 := dataMessage.GetGroupV2(); gv2 != nil {
+		groupMasterKeyBytes := gv2.GetMasterKey()
 		if len(groupMasterKeyBytes) != libsignalgo.GroupMasterKeyLength {
 			zerolog.Ctx(ctx).Warn().
 				Int("group_master_key_length", len(groupMasterKeyBytes)).
@@ -1068,12 +1275,20 @@ func (cli *Client) incomingEditMessage(
 		}
 		masterKey := masterKeyFromBytes(libsignalgo.GroupMasterKey(groupMasterKeyBytes))
 		var err error
-		groupID, err = cli.StoreMasterKey(ctx, masterKey)
+		groupID, err = groupIdentifierFromMasterKey(masterKey)
 		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("StoreMasterKey error")
-			return
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to derive group identifier from master key")
+			return true, false
 		}
-		groupRevision = editMessage.GetDataMessage().GetGroupV2().GetRevision()
+		groupRevision = gv2.GetRevision()
+		group, retry, ok := cli.authorizeGroupSender(ctx, groupID, masterKey, groupRevision, messageSenderACI)
+		if !ok {
+			return !retry, false
+		}
+		if group.AnnouncementsOnly && !group.IsAdmin(messageSenderACI) {
+			zerolog.Ctx(ctx).Warn().Stringer("group_id", groupID).Stringer("sender", messageSenderACI).Msg("Dropping group edit from non-admin in announcement-only group")
+			return true, false
+		}
 	} else if isBlocked {
 		zerolog.Ctx(ctx).Debug().Msg("Dropping direct message from blocked user")
 		return true, false
@@ -1112,12 +1327,11 @@ func (cli *Client) incomingDataMessage(
 			Msg("Unexpected profile key length")
 	}
 
-	// If it's a group message, get the ID and invalidate cache if necessary
+	// If it's a group message, verify membership before emitting
 	var groupID types.GroupIdentifier
 	var groupRevision uint32
-	if dataMessage.GetGroupV2() != nil {
-		// Pull out the master key then store it ASAP - we should pass around GroupIdentifier
-		groupMasterKeyBytes := dataMessage.GetGroupV2().GetMasterKey()
+	if gv2 := dataMessage.GetGroupV2(); gv2 != nil {
+		groupMasterKeyBytes := gv2.GetMasterKey()
 		if len(groupMasterKeyBytes) != libsignalgo.GroupMasterKeyLength {
 			zerolog.Ctx(ctx).Warn().
 				Int("group_master_key_length", len(groupMasterKeyBytes)).
@@ -1126,15 +1340,76 @@ func (cli *Client) incomingDataMessage(
 		}
 		masterKey := masterKeyFromBytes(libsignalgo.GroupMasterKey(groupMasterKeyBytes))
 		var err error
-		groupID, err = cli.StoreMasterKey(ctx, masterKey)
+		groupID, err = groupIdentifierFromMasterKey(masterKey)
 		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("StoreMasterKey error")
-			return
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to derive group identifier from master key")
+			return true, false
 		}
-		groupRevision = dataMessage.GetGroupV2().GetRevision()
-	} else if isBlocked {
-		zerolog.Ctx(ctx).Debug().Msg("Dropping direct message from blocked user")
-		return true, false
+		groupRevision = gv2.GetRevision()
+
+		if gv2.GetGroupChange() != nil {
+			groupChange, err := cli.DecryptGroupChange(ctx, gv2)
+			if err != nil {
+				zerolog.Ctx(ctx).Warn().Err(err).Stringer("group_id", groupID).Msg("Dropping invalid group change")
+				return true, false
+			}
+			if groupChange.Revision != groupRevision {
+				zerolog.Ctx(ctx).Warn().
+					Stringer("group_id", groupID).
+					Uint32("decrypted_revision", groupChange.Revision).
+					Uint32("envelope_revision", groupRevision).
+					Msg("Dropping group change with mismatched revision")
+				return true, false
+			}
+			if cli.isSelfAddedInGroupChange(groupChange) {
+				cli.GroupCache.ClearUnauthorized(groupID)
+			}
+			group, err := cli.retrieveGroupForReceive(ctx, groupID, masterKey, groupChange.Revision)
+			if err != nil {
+				if isPermanentGroupAuthError(err) {
+					known, kErr := cli.hasKnownGroup(ctx, groupID)
+					if kErr != nil {
+						zerolog.Ctx(ctx).Err(kErr).Stringer("group_id", groupID).Msg("Failed to check if group is known")
+						return false, false
+					}
+					if known && cli.isSelfRemovedOrTerminated(groupChange) {
+						dataMessage = &signalpb.DataMessage{GroupV2: gv2, Timestamp: dataMessage.Timestamp}
+					} else {
+						zerolog.Ctx(ctx).Warn().Err(err).Stringer("group_id", groupID).Msg("Dropping group change for unauthorized group")
+						return true, false
+					}
+				} else {
+					zerolog.Ctx(ctx).Err(err).Stringer("group_id", groupID).Msg("Failed to retrieve group for group change")
+					return false, false
+				}
+			} else if !cli.isSelfInGroup(group) {
+				zerolog.Ctx(ctx).Warn().Stringer("group_id", groupID).Msg("Dropping group change for group we are not a member of")
+				return true, false
+			} else if !group.IsMember(messageSenderACI) || group.Terminated || !cli.checkGroupDataMessagePermissions(ctx, group, dataMessage, messageSenderACI) {
+				dataMessage = &signalpb.DataMessage{GroupV2: gv2, Timestamp: dataMessage.Timestamp}
+			}
+		} else {
+			group, retry, ok := cli.authorizeGroupSender(ctx, groupID, masterKey, groupRevision, messageSenderACI)
+			if !ok {
+				return !retry, false
+			}
+			if !cli.checkGroupDataMessagePermissions(ctx, group, dataMessage, messageSenderACI) {
+				return true, false
+			}
+		}
+	} else {
+		if isBlocked {
+			zerolog.Ctx(ctx).Debug().Msg("Dropping direct message from blocked user")
+			return true, false
+		}
+		if dataMessage.AdminDelete != nil {
+			zerolog.Ctx(ctx).Warn().Stringer("sender", messageSenderACI).Msg("Dropping admin delete in direct message")
+			return true, false
+		}
+		if dataMessage.GroupCallUpdate != nil {
+			zerolog.Ctx(ctx).Warn().Stringer("sender", messageSenderACI).Msg("Dropping group call update in direct message")
+			return true, false
+		}
 	}
 
 	evtInfo := events.MessageInfo{

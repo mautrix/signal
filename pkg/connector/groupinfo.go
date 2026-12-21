@@ -170,6 +170,7 @@ func (s *SignalClient) wrapGroupInfo(ctx context.Context, groupInfo *signalmeow.
 	}
 	for _, member := range groupInfo.BannedMembers {
 		s.addChatMemberWithACIQuery(ctx, members.MemberMap, member.ServiceID, bridgev2.ChatMember{
+			PowerLevel: &defaultPL,
 			Membership: event.MembershipBan,
 		})
 	}
@@ -326,6 +327,7 @@ func (s *SignalClient) groupChangeToChatInfoChange(ctx context.Context, groupID 
 	}
 	for _, memberServiceID := range groupChange.DeletePendingMembers {
 		s.addChatMemberWithACIQuery(ctx, mc, *memberServiceID, bridgev2.ChatMember{
+			PowerLevel:     &defaultPL,
 			Membership:     event.MembershipLeave,
 			PrevMembership: event.MembershipInvite,
 		})
@@ -340,6 +342,7 @@ func (s *SignalClient) groupChangeToChatInfoChange(ctx context.Context, groupID 
 	for _, memberACI := range groupChange.DeleteMembers {
 		mc.Set(bridgev2.ChatMember{
 			EventSender:    s.makeEventSender(*memberACI),
+			PowerLevel:     &defaultPL,
 			Membership:     event.MembershipLeave,
 			PrevMembership: event.MembershipJoin,
 		})
@@ -352,6 +355,7 @@ func (s *SignalClient) groupChangeToChatInfoChange(ctx context.Context, groupID 
 	}
 	for _, member := range groupChange.AddBannedMembers {
 		s.addChatMemberWithACIQuery(ctx, mc, member.ServiceID, bridgev2.ChatMember{
+			PowerLevel: &defaultPL,
 			Membership: event.MembershipBan,
 		})
 	}

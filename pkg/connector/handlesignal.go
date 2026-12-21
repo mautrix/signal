@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -241,20 +242,29 @@ var (
 	_ bridgev2.RemoteReactionRemove       = (*Bv2ChatEvent)(nil)
 	_ bridgev2.RemoteMessageRemove        = (*Bv2ChatEvent)(nil)
 	_ bridgev2.RemoteTyping               = (*Bv2ChatEvent)(nil)
-	_ bridgev2.RemotePreHandler           = (*Bv2ChatEvent)(nil)
+	_ bridgev2.RemotePreHandlerWithResult = (*Bv2ChatEvent)(nil)
 	_ bridgev2.RemoteChatInfoChange       = (*Bv2ChatEvent)(nil)
 	_ bridgev2.RemoteEventWithStreamOrder = (*Bv2ChatEvent)(nil)
 )
+
+func (evt *Bv2ChatEvent) isGroup() bool {
+	_, groupID, err := signalid.ParsePortalID(networkid.PortalID(evt.Info.ChatID))
+	return err == nil && groupID != ""
+}
 
 func (evt *Bv2ChatEvent) GetType() bridgev2.RemoteEventType {
 	switch innerEvt := evt.Event.(type) {
 	case *signalpb.DataMessage:
 		switch {
+		case innerEvt.GetFlags()&uint32(signalpb.DataMessage_EXPIRATION_TIMER_UPDATE) != 0:
+			if evt.isGroup() {
+				return bridgev2.RemoteEventUnknown
+			}
+			return bridgev2.RemoteEventMessage
 		case innerEvt.GetIsViewOnce(), innerEvt.Body != nil, innerEvt.Attachments != nil, innerEvt.Contact != nil, innerEvt.Sticker != nil,
 			innerEvt.Payment != nil, innerEvt.GiftBadge != nil, innerEvt.PollCreate != nil, innerEvt.PollVote != nil,
 			innerEvt.PinMessage != nil, innerEvt.UnpinMessage != nil,
-			innerEvt.GetRequiredProtocolVersion() > uint32(signalpb.DataMessage_CURRENT),
-			innerEvt.GetFlags()&uint32(signalpb.DataMessage_EXPIRATION_TIMER_UPDATE) != 0:
+			innerEvt.GetRequiredProtocolVersion() > uint32(signalpb.DataMessage_CURRENT):
 			return bridgev2.RemoteEventMessage
 		case innerEvt.Reaction != nil:
 			if innerEvt.Reaction.GetRemove() {
@@ -262,8 +272,7 @@ func (evt *Bv2ChatEvent) GetType() bridgev2.RemoteEventType {
 			}
 			return bridgev2.RemoteEventReaction
 		case innerEvt.AdminDelete != nil:
-			if evt.Info.ChatID == evt.Info.Sender.String() {
-				// Don't allow admin deletes in DMs
+			if !evt.isGroup() {
 				return bridgev2.RemoteEventUnknown
 			}
 			fallthrough
@@ -302,10 +311,26 @@ func (evt *Bv2ChatEvent) GetChatInfoChange(ctx context.Context, portal *bridgev2
 	return evt.s.groupChangeToChatInfoChange(ctx, types.GroupIdentifier(evt.Info.ChatID), gv2.GetRevision(), groupChange)
 }
 
-func (evt *Bv2ChatEvent) PreHandle(ctx context.Context, portal *bridgev2.Portal) {
+func (evt *Bv2ChatEvent) PreHandleWithResult(ctx context.Context, portal *bridgev2.Portal) *bridgev2.EventHandlingResult {
+	evtType := evt.GetType()
+	switch evtType {
+	case bridgev2.RemoteEventMessageRemove, bridgev2.RemoteEventReaction, bridgev2.RemoteEventReactionRemove:
+		if targetID := evt.GetTargetMessage(); targetID != "" {
+			msg, err := evt.s.Main.Bridge.DB.Message.GetFirstPartByID(ctx, portal.Receiver, targetID)
+			if err != nil {
+				zerolog.Ctx(ctx).Err(err).Msg("Failed to check target message portal")
+				return ptr.Ptr(bridgev2.EventHandlingResultFailed.WithError(err))
+			} else if msg != nil && msg.Room != portal.PortalKey {
+				zerolog.Ctx(ctx).Warn().
+					Object("target_room", msg.Room).
+					Msg("Ignoring event targeting message in another portal")
+				return ptr.Ptr(bridgev2.EventHandlingResultIgnored)
+			}
+		}
+	}
 	dataMsg, ok := evt.Event.(*signalpb.DataMessage)
 	if !ok || dataMsg.GroupV2 == nil {
-		return
+		return nil
 	}
 	portalMeta := portal.Metadata.(*signalid.PortalMetadata)
 	portalRev := portalMeta.Revision
@@ -315,9 +340,10 @@ func (evt *Bv2ChatEvent) PreHandle(ctx context.Context, portal *bridgev2.Portal)
 			toRevision--
 		}
 		evt.s.catchUpGroup(ctx, portal, portalRev, toRevision, dataMsg.GetTimestamp())
-	} else if portalMeta.InfoVersion < currentPortalInfoVersion && portal.MXID != "" && evt.GetType() != bridgev2.RemoteEventChatInfoChange {
+	} else if portalMeta.InfoVersion < currentPortalInfoVersion && portal.MXID != "" && evtType != bridgev2.RemoteEventChatInfoChange {
 		evt.s.catchUpGroup(ctx, portal, 0, portalRev, dataMsg.GetTimestamp())
 	}
+	return nil
 }
 
 func (evt *Bv2ChatEvent) GetTimeout() time.Duration {
@@ -450,7 +476,7 @@ func (evt *Bv2ChatEvent) ConvertMessage(ctx context.Context, portal *bridgev2.Po
 
 	if converted.Disappear.Type != "" {
 		evtTS := evt.GetTimestamp()
-		if !dataMsg.GetIsViewOnce() {
+		if !evt.isGroup() && !dataMsg.GetIsViewOnce() {
 			portal.UpdateDisappearingSetting(ctx, converted.Disappear, bridgev2.UpdateDisappearingSettingOpts{
 				Sender:     intent,
 				Timestamp:  evtTS,
@@ -491,8 +517,12 @@ func (evt *Bv2ChatEvent) ConvertEdit(ctx context.Context, portal *bridgev2.Porta
 	if !ok {
 		return nil, fmt.Errorf("ConvertEdit() called for non-EditMessage event")
 	}
-	if editMsg.GetDataMessage().GetIsViewOnce() {
+	if editMsg.GetDataMessage().GetIsViewOnce() ||
+		editMsg.GetDataMessage().GetFlags()&uint32(signalpb.DataMessage_EXPIRATION_TIMER_UPDATE) != 0 {
 		return nil, bridgev2.ErrIgnoringRemoteEvent
+	}
+	if len(existing) == 0 || existing[0].Room != portal.PortalKey {
+		return nil, fmt.Errorf("%w: edit target is in another portal", bridgev2.ErrIgnoringRemoteEvent)
 	}
 	for _, part := range existing {
 		if part.Metadata.(*signalid.MessageMetadata).ViewOnce {
@@ -574,7 +604,14 @@ func (b *Bv2Receipt) GetReadUpTo() time.Time {
 	return time.Time{}
 }
 
-var _ bridgev2.RemoteReadReceipt = (*Bv2Receipt)(nil)
+func (b *Bv2Receipt) OnlyExistingPortals() bool {
+	return true
+}
+
+var (
+	_ bridgev2.RemoteReadReceipt                 = (*Bv2Receipt)(nil)
+	_ bridgev2.RemoteEventForExistingPortalsOnly = (*Bv2Receipt)(nil)
+)
 
 const maxReceiptTargets = 500
 
@@ -607,9 +644,51 @@ func convertReceipts[T any](ctx context.Context, input []T, getMessageFunc func(
 	return receipts
 }
 
+func (s *SignalClient) checkGroupPortalAccess(ctx context.Context, portalKey networkid.PortalKey, sender uuid.UUID) (allowed bool, err error) {
+	userID, groupID, err := signalid.ParsePortalID(portalKey.ID)
+	if err != nil {
+		return true, nil
+	}
+	if groupID == "" {
+		if sender != uuid.Nil && sender != s.Client.Store.ACI && userID.Type == libsignalgo.ServiceIDTypeACI && userID.UUID != sender {
+			return false, nil
+		}
+		return true, nil
+	}
+	if s.Client.GroupCache.IsUnauthorized(groupID) {
+		return false, nil
+	}
+	group, _, err := s.Client.RetrieveGroupByID(ctx, groupID, 0)
+	if err != nil {
+		if errors.Is(err, signalmeow.AuthorizationFailedError) ||
+			errors.Is(err, signalmeow.NotFoundError) ||
+			errors.Is(err, signalmeow.ErrGroupMasterKeyNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !group.IsMember(s.Client.Store.ACI) && !group.IsPendingMember(s.Client.Store.ACI, s.Client.Store.PNI) {
+		return false, nil
+	}
+	if sender != uuid.Nil && sender != s.Client.Store.ACI && !group.IsMember(sender) {
+		return false, nil
+	}
+	return true, nil
+}
+
 func (s *SignalClient) dispatchReceipts(sender uuid.UUID, receiptType signalpb.ReceiptMessage_Type, receipts map[networkid.PortalKey]*Bv2Receipt) bool {
+	ctx := s.UserLogin.Log.WithContext(s.Main.Bridge.BackgroundCtx)
 	evtSender := s.makeEventSender(sender)
 	for chat, receiptEvt := range receipts {
+		if chat.Receiver == "" || sender != s.Client.Store.ACI {
+			allowed, err := s.checkGroupPortalAccess(ctx, chat, sender)
+			if err != nil {
+				zerolog.Ctx(ctx).Err(err).Object("portal_key", chat).Msg("Failed to check group membership for receipt")
+				return false
+			} else if !allowed {
+				continue
+			}
+		}
 		receiptEvt.Chat = chat
 		receiptEvt.Sender = evtSender
 		receiptEvt.Type = receiptType
@@ -835,6 +914,15 @@ func (s *SignalClient) handleSignalDeleteForMe(evt *events.DeleteForMe) bool {
 		if !ok {
 			continue
 		}
+		if portalKey.Receiver == "" {
+			allowed, err := s.checkGroupPortalAccess(ctx, portalKey, uuid.Nil)
+			if err != nil {
+				log.Err(err).Object("portal_key", portalKey).Msg("Failed to check group membership for delete for me")
+				return false
+			} else if !allowed {
+				continue
+			}
+		}
 		for _, msg := range conv.GetMessages() {
 			msgID := s.addressableMessageToID(ctx, portalKey, msg)
 			if msgID == "" {
@@ -842,10 +930,11 @@ func (s *SignalClient) handleSignalDeleteForMe(evt *events.DeleteForMe) bool {
 			}
 			res := s.UserLogin.QueueRemoteEvent(&simplevent.MessageRemove{
 				EventMeta: simplevent.EventMeta{
-					Type:        bridgev2.RemoteEventMessageRemove,
-					PortalKey:   portalKey,
-					Timestamp:   time.UnixMilli(int64(evt.Timestamp)),
-					StreamOrder: int64(evt.Timestamp),
+					Type:         bridgev2.RemoteEventMessageRemove,
+					PortalKey:    portalKey,
+					OnlyExisting: true,
+					Timestamp:    time.UnixMilli(int64(evt.Timestamp)),
+					StreamOrder:  int64(evt.Timestamp),
 				},
 				OnlyForMe:     true,
 				TargetMessage: msgID,
@@ -872,6 +961,16 @@ func (s *SignalClient) handleSignalMessageRequestResponse(evt *events.MessageReq
 	var portalKey networkid.PortalKey
 	if evt.GroupID != nil {
 		portalKey = s.makePortalKey(evt.GroupID.String())
+		if portalKey.Receiver == "" {
+			ctx := s.UserLogin.Log.WithContext(s.Main.Bridge.BackgroundCtx)
+			allowed, err := s.checkGroupPortalAccess(ctx, portalKey, uuid.Nil)
+			if err != nil {
+				zerolog.Ctx(ctx).Err(err).Object("portal_key", portalKey).Msg("Failed to check group membership for message request response")
+				return false
+			} else if !allowed {
+				return true
+			}
+		}
 	} else if evt.ThreadACI != uuid.Nil {
 		portalKey = s.makeDMPortalKey(libsignalgo.NewACIServiceID(evt.ThreadACI))
 	} else {
@@ -879,10 +978,11 @@ func (s *SignalClient) handleSignalMessageRequestResponse(evt *events.MessageReq
 	}
 	res := s.UserLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
 		EventMeta: simplevent.EventMeta{
-			Type:        bridgev2.RemoteEventChatInfoChange,
-			PortalKey:   portalKey,
-			Timestamp:   time.UnixMilli(int64(evt.Timestamp)),
-			StreamOrder: int64(evt.Timestamp),
+			Type:         bridgev2.RemoteEventChatInfoChange,
+			PortalKey:    portalKey,
+			OnlyExisting: true,
+			Timestamp:    time.UnixMilli(int64(evt.Timestamp)),
+			StreamOrder:  int64(evt.Timestamp),
 			LogContext: func(c zerolog.Context) zerolog.Context {
 				return c.Str("action", "unmark message request").Str("source", "sync message")
 			},
