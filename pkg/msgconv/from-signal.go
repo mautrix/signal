@@ -227,14 +227,10 @@ func (mc *MessageConverter) ToMatrix(
 	cm.MergeCaption()
 	for i, part := range cm.Parts {
 		part.ID = signalid.MakeMessagePartID(i)
-		meta := &signalid.MessageMetadata{
-			ContainsAttachments: ContainsAttachments(dm),
-			ViewOnce:            dm.GetIsViewOnce(),
+		part.DBMetadata = &signalid.MessageMetadata{
+			AttachmentType: GetAttachmentType(dm),
+			ViewOnce:       dm.GetIsViewOnce(),
 		}
-		if meta.ViewOnce {
-			meta.ContainsAttachments = part.Content.BeeperViewLimited != nil
-		}
-		part.DBMetadata = meta
 	}
 	if dm.Quote != nil {
 		authorACI, err := signalmeow.ParseStringOrBinaryUUID(dm.Quote.GetAuthorAci(), dm.Quote.GetAuthorAciBinary())
@@ -555,6 +551,7 @@ func (mc *MessageConverter) convertStickerToMatrix(ctx context.Context, sticker 
 	}
 	converted.Type = event.EventSticker
 	converted.Content.MsgType = ""
+	converted.DBMetadata = &signalid.MessageMetadata{AttachmentType: sticker.GetData().GetContentType()}
 	return converted
 }
 
@@ -611,7 +608,9 @@ func (mc *MessageConverter) downloadSignalLongText(ctx context.Context, att *sig
 }
 
 func checkIfAttachmentExists(att *signalpb.AttachmentPointer, attMap AttachmentMap) error {
-	if att.AttachmentIdentifier == nil {
+	if att == nil {
+		return signalmeow.ErrAttachmentNotFound
+	} else if att.AttachmentIdentifier == nil {
 		if len(att.GetClientUuid()) != 16 {
 			return fmt.Errorf("no attachment identifier found")
 		}
@@ -760,6 +759,8 @@ func (mc *MessageConverter) actuallyReuploadAttachment(
 		}
 		var replFile string
 		if att.GetFlags()&uint32(signalpb.AttachmentPointer_VOICE_MESSAGE) != 0 && ffmpeg.Supported() {
+			// TODO specify demuxer? Signal iOS sets mime type incorrectly, so we can't rely on that
+			// https://github.com/signalapp/Signal-iOS/blob/8.40.0.2047/SignalUI/Attachments/SignalAttachment.swift#L215-L223
 			replFile, err = ffmpeg.ConvertPath(ctx, osFile.Name(), ".ogg", []string{}, []string{"-c:a", "libopus"}, true)
 			if err != nil {
 				return nil, fmt.Errorf("failed to convert audio to ogg/opus: %w", err)
@@ -842,16 +843,23 @@ func (mc *MessageConverter) convertPollCreateToMatrix(create *signalpb.DataMessa
 	}
 }
 
+func invalidPollTerminate() *bridgev2.ConvertedMessagePart {
+	return &bridgev2.ConvertedMessagePart{
+		Type:       event.EventUnstablePollEnd,
+		Content:    &event.MessageEventContent{},
+		DontBridge: true,
+	}
+}
+
 func (mc *MessageConverter) convertPollTerminateToMatrix(ctx context.Context, senderACI uuid.UUID, terminate *signalpb.DataMessage_PollTerminate) *bridgev2.ConvertedMessagePart {
 	pollMessageID := signalid.MakeMessageID(senderACI, terminate.GetTargetSentTimestamp())
 	pollMessage, err := mc.Bridge.DB.Message.GetPartByID(ctx, getPortal(ctx).Receiver, pollMessageID, "")
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to get poll terminate target message")
-		return &bridgev2.ConvertedMessagePart{
-			Type:       event.EventUnstablePollEnd,
-			Content:    &event.MessageEventContent{},
-			DontBridge: true,
-		}
+		return invalidPollTerminate()
+	} else if pollMessage == nil || pollMessage.Room != getPortal(ctx).PortalKey {
+		zerolog.Ctx(ctx).Warn().Msg("Poll terminate target message not found")
+		return invalidPollTerminate()
 	}
 	return &bridgev2.ConvertedMessagePart{
 		Type: event.EventUnstablePollEnd,

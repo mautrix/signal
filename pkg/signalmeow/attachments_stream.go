@@ -132,6 +132,8 @@ func aesDecryptStream(aesKey, macKey [32]byte, input io.Reader, totalSize int64)
 	}
 }
 
+const maxChunkSize = 16 * 1024 * 1024
+
 func splitChunksStream(input io.Reader, callback func([]byte) error) error {
 	byteReader, ok := input.(io.ByteReader)
 	if !ok {
@@ -149,6 +151,8 @@ func splitChunksStream(input io.Reader, callback func([]byte) error) error {
 		}
 		if msgLen == 0 {
 			continue
+		} else if msgLen > maxChunkSize {
+			return fmt.Errorf("chunk length %d exceeds maximum %d", msgLen, maxChunkSize)
 		}
 		if msgLen > uint64(len(cachedBuf)) {
 			cachedBuf = make([]byte, max(msgLen, 8192))

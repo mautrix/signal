@@ -230,23 +230,11 @@ func GetAttachment(ctx context.Context, path string, cdnNumber uint32) (*http.Re
 		Uint32("cdn_number", cdnNumber).
 		Logger()
 	var host string
-	if int(cdnNumber) >= len(CDNHosts) {
+	if cdnNumber >= uint32(len(CDNHosts)) {
 		log.Warn().Msg("Invalid CDN index")
 		host = CDN1Hostname
 	} else {
 		host = CDNHosts[cdnNumber]
-	}
-	if cdnNumber == 0 {
-		// This is basically a fallback if cdnNumber is not set,
-		// but it also seems to be the right host if cdnNumber == 0
-		host = CDNHosts[0]
-	} else if cdnNumber > 0 && int(cdnNumber) <= len(CDNHosts) {
-		// Pull CDN hosts from array (cdnNumber is 1-indexed, but we have a placeholder host at index 0)
-		// (the 1-indexed is just an assumption, other clients seem to only explicitly handle cdnNumber == 0 and 2)
-		host = CDNHosts[cdnNumber]
-	} else {
-		host = CDNHosts[0]
-		log.Warn().Msg("Invalid CDN index")
 	}
 	log.Debug().Str("host", host).Msg("getting attachment")
 	urlStr := "https://" + host + path

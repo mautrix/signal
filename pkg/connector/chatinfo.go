@@ -79,7 +79,8 @@ func (s *SignalClient) GetUserInfoWithRefreshAfter(ctx context.Context, ghost *b
 }
 
 func (s *SignalClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
-	if ghost.Name != "" && ghost.NameSet && ghost.AvatarSet {
+	// TODO replace the hardcoded name options with name quality checks once bridgev2 has that field
+	if ghost.Name != "" && ghost.Name != "Unknown user" && ghost.Name != string(ghost.ID) && ghost.NameSet && ghost.AvatarSet {
 		if userID, err := signalid.ParseUserIDAsServiceID(ghost.ID); err == nil && userID.Type == libsignalgo.ServiceIDTypeACI {
 			if s.IsLoggedIn() && userID.UUID != s.Client.Store.ACI && s.Client.IsProfileStale(userID.UUID, signalmeow.DefaultProfileRefreshAfter) {
 				s.queueProfileRefresh(userID.UUID)
@@ -645,6 +646,37 @@ func (s *SignalClient) makeCreateDMResponse(ctx context.Context, recipient *type
 			CanBackfill:    backupChat != nil,
 			ExtraUpdates:   updatePortalSyncMeta,
 		},
+	}
+}
+
+const (
+	avatarFailureProfileRefreshAfter   = 5 * time.Minute
+	avatarFailureProfileRefreshTimeout = 30 * time.Second
+)
+
+func (s *SignalClient) refreshGhostAvatarAfterFailure(ctx context.Context, contactID uuid.UUID, avatarPath string) {
+	if !s.avatarRefreshLock.TryLock() {
+		return
+	}
+	defer s.avatarRefreshLock.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, avatarFailureProfileRefreshTimeout)
+	defer cancel()
+	log := zerolog.Ctx(ctx)
+	ghost, err := s.Main.Bridge.GetExistingGhostByID(ctx, signalid.MakeUserID(contactID))
+	if err != nil {
+		log.Err(err).Msg("Failed to get ghost to refresh avatar")
+		return
+	} else if ghost == nil || ghost.AvatarID != makeAvatarPathID(avatarPath) {
+		return
+	}
+	info, err := s.GetUserInfoWithRefreshAfter(ctx, ghost, avatarFailureProfileRefreshAfter)
+	if err != nil {
+		log.Err(err).Msg("Failed to refresh profile after avatar download failure")
+	} else if info != nil {
+		ghost.UpdateInfo(ctx, info)
+		log.Debug().
+			Bool("avatar_changed", ghost.AvatarID != makeAvatarPathID(avatarPath)).
+			Msg("Refreshed ghost info after avatar download failure")
 	}
 }
 

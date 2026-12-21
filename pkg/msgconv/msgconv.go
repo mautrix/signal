@@ -18,7 +18,6 @@ package msgconv
 
 import (
 	"context"
-	"slices"
 
 	"github.com/google/uuid"
 	"maunium.net/go/mautrix/bridgev2"
@@ -57,18 +56,21 @@ func NewMessageConverter(br *bridgev2.Bridge) *MessageConverter {
 		Bridge: br,
 		SignalFmtParams: &signalfmt.FormatParams{
 			GetUserInfo: func(ctx context.Context, uuid uuid.UUID) signalfmt.UserInfo {
-				ghost, err := br.GetGhostByID(ctx, signalid.MakeUserID(uuid))
+				userID := signalid.MakeUserID(uuid)
+				ghost, err := br.GetExistingGhostByID(ctx, userID)
 				if err != nil {
 					// TODO log?
 					return signalfmt.UserInfo{}
 				}
 				userInfo := signalfmt.UserInfo{
-					MXID: ghost.Intent.GetMXID(),
-					Name: ghost.Name,
+					MXID: br.Matrix.FormatGhostMXID(userID),
+				}
+				if ghost != nil {
+					userInfo.Name = ghost.Name
 				}
 				userLogin := br.GetCachedUserLoginByID(networkid.UserLoginID(uuid.String()))
 				portal := getPortal(ctx)
-				if userLogin != nil && (portal.Receiver == "" || portal.Receiver == userLogin.ID) {
+				if userLogin != nil && (portal.Receiver == userLogin.ID || (portal.Receiver == "" && isLoginInPortal(ctx, userLogin, portal))) {
 					userInfo.MXID = userLogin.UserMXID
 					// TODO find matrix user displayname?
 				}
@@ -85,8 +87,8 @@ func NewMessageConverter(br *bridgev2.Bridge) *MessageConverter {
 				user, _ := br.GetExistingUserByMXID(ctx, userID)
 				// TODO log errors?
 				if user != nil {
-					preferredLogin, _, _ := getPortal(ctx).FindPreferredLogin(ctx, user, true)
-					if preferredLogin != nil {
+					preferredLogin, _, err := getPortal(ctx).FindPreferredLogin(ctx, user, false)
+					if err == nil && preferredLogin != nil {
 						u, _ := signalid.ParseUserLoginID(preferredLogin.ID)
 						return u
 					}
@@ -98,12 +100,23 @@ func NewMessageConverter(br *bridgev2.Bridge) *MessageConverter {
 	}
 }
 
+func isLoginInPortal(ctx context.Context, login *bridgev2.UserLogin, portal *bridgev2.Portal) bool {
+	up, err := portal.Bridge.DB.UserPortal.Get(ctx, login.UserLogin, portal.PortalKey)
+	return err == nil && up != nil
+}
+
 const LongTextContentType = "text/x-signal-plain"
 
-func ContainsAttachments(dm *signalpb.DataMessage) bool {
-	return slices.ContainsFunc(dm.GetAttachments(), func(att *signalpb.AttachmentPointer) bool {
-		return att.GetContentType() != LongTextContentType
-	})
+func GetAttachmentType(dm *signalpb.DataMessage) string {
+	for _, att := range dm.GetAttachments() {
+		if att.GetContentType() != LongTextContentType {
+			return att.GetContentType()
+		}
+	}
+	if dm.GetSticker() != nil {
+		return dm.GetSticker().GetData().GetContentType()
+	}
+	return ""
 }
 
 func getClient(ctx context.Context) *signalmeow.Client {

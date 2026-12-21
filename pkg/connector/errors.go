@@ -50,7 +50,16 @@ func init() {
 var _ status.BridgeStateFiller = (*SignalClient)(nil)
 
 func (s *SignalClient) FillBridgeState(state status.BridgeState) status.BridgeState {
-	if state.StateEvent == status.StateConnected && s.Client != nil && s.Client.AuthedWS.PrimaryDeviceIdle() {
+	if state.StateEvent != status.StateConnected || s.Client == nil {
+		return state
+	}
+	if s.Client.PendingChallenge() != nil {
+		if state.Info == nil {
+			state.Info = make(map[string]any)
+		}
+		state.Info[status.InfoKeyChallenge] = true
+	}
+	if s.Client.AuthedWS.PrimaryDeviceIdle() {
 		state.StateEvent = status.StateTransientDisconnect
 		state.Error = "signal-idle-primary-device"
 		state.UserAction = status.UserActionOpenNative
@@ -111,7 +120,14 @@ func wrapSendError(err error) error {
 	if err == nil || errors.As(err, &bridgev2.MessageStatus{}) {
 		return err
 	}
+	var challengeErr *signalmeow.ChallengeRequiredError
 	switch {
+	case errors.As(err, &challengeErr) && challengeErr.HasCaptcha():
+		return bridgev2.WrapErrorInStatus(err).
+			WithMessage("Signal requires a captcha before sending, use the submit-challenge command and try again").
+			WithErrorReason(event.MessageStatusNetworkError).
+			WithIsCertain(true).
+			WithSendNotice(true)
 	case errors.Is(err, signalmeow.ErrUnregisteredUser):
 		return bridgev2.WrapErrorInStatus(err).
 			WithMessage("recipient isn't registered on Signal").
@@ -179,6 +195,14 @@ func wrapDirectMediaError(err error) error {
 	default:
 		return mautrix.MUnknown.WithMessage("Unexpected response from Signal").WithStatus(http.StatusBadGateway).WithCanRetry(true)
 	}
+}
+
+func isProfileAvatarGoneError(err error) bool {
+	var statusErr web.HTTPStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode == http.StatusForbidden || statusErr.StatusCode == http.StatusNotFound
+	}
+	return errors.Is(err, signalmeow.ErrAvatarDecryptFailed)
 }
 
 func connectionErrorState(err error) status.BridgeState {

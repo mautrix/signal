@@ -145,3 +145,7 @@ func (s *sqlStore) GetIdentityKey(ctx context.Context, theirServiceID libsignalg
 	}
 	return key, err
 }
+
+func (s *sqlIdentityStore) RecordReceivedIdentity(ctx context.Context, theirServiceID libsignalgo.ServiceID, identityKey *libsignalgo.IdentityKey) error {
+	return nil
+}

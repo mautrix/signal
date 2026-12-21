@@ -22,11 +22,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 	"go.mau.fi/util/l10n"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/status"
@@ -82,14 +85,16 @@ const (
 var (
 	ErrLoginTimedOut               = bridgev2.ErrLoginTimedOut.WithMessage("The QR code wasn't scanned in time, please start a new login")
 	ErrDeviceLinkMissingCapability = bridgev2.RespError{
-		ErrCode:    "FI.MAU.SIGNAL.DEVICE_LINK_MISSING_CAPABILITY",
-		Err:        "Signal rejected linking because the bridge is missing a capability required by your account's other devices. Please try again later",
-		StatusCode: http.StatusConflict,
+		ErrCode:        "FI.MAU.SIGNAL.DEVICE_LINK_MISSING_CAPABILITY",
+		Err:            "Signal rejected linking because the bridge is missing a capability required by your account's other devices. Please try again later",
+		StatusCode:     http.StatusConflict,
+		LoginErrorKind: mautrix.LoginErrorKindUnsupported,
 	}
 	ErrDeviceLimitReached = bridgev2.RespError{
-		ErrCode:    "FI.MAU.SIGNAL.DEVICE_LIMIT_REACHED",
-		Err:        "Your Signal account already has the maximum number of linked devices. Remove one in the Signal app and try again",
-		StatusCode: http.StatusBadRequest,
+		ErrCode:        "FI.MAU.SIGNAL.DEVICE_LIMIT_REACHED",
+		Err:            "Your Signal account already has the maximum number of linked devices. Remove one in the Signal app and try again",
+		StatusCode:     http.StatusBadRequest,
+		LoginErrorKind: mautrix.LoginErrorKindUserAccount,
 	}
 	ErrDeviceLinkCodeInvalid = bridgev2.RespError{
 		ErrCode:    "FI.MAU.SIGNAL.DEVICE_LINK_CODE_INVALID",
@@ -97,9 +102,10 @@ var (
 		StatusCode: http.StatusForbidden,
 	}
 	ErrDeviceLinkRateLimited = bridgev2.RespError{
-		ErrCode:    "FI.MAU.SIGNAL.DEVICE_LINK_RATE_LIMITED",
-		Err:        "Signal rate-limited the linking attempt, please wait a few minutes and try again",
-		StatusCode: http.StatusBadRequest,
+		ErrCode:        "FI.MAU.SIGNAL.DEVICE_LINK_RATE_LIMITED",
+		Err:            "Signal rate-limited the linking attempt, please wait a few minutes and try again",
+		StatusCode:     http.StatusBadRequest,
+		LoginErrorKind: mautrix.LoginErrorKindRemoteLimit,
 	}
 	ErrDeviceLinkRejected = bridgev2.RespError{
 		ErrCode:    "FI.MAU.SIGNAL.DEVICE_LINK_REJECTED",
@@ -178,6 +184,19 @@ func (qr *QRLogin) Wait(ctx context.Context) (*bridgev2.LoginStep, error) {
 
 	select {
 	case resp := <-qr.ProvChan:
+		if resp.State == signalmeow.StateProvisioningProcessingResponse {
+			resp.AllowContinue()
+			// The phone scanned the code, wait for the finish without the QR refresh timer
+			select {
+			case resp = <-qr.ProvChan:
+			case <-ctx.Done():
+				qr.cancelChan()
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					return nil, ErrLoginTimedOut
+				}
+				return nil, bridgev2.ErrLoginCancelled
+			}
+		}
 		if resp.Err != nil {
 			qr.cancelChan()
 			return nil, wrapProvisioningError(resp.Err)
@@ -232,6 +251,77 @@ func (qr *QRLogin) loginComplete(ctx context.Context, provData *store.DeviceData
 		CompleteParams: &bridgev2.LoginCompleteParams{
 			UserLoginID: ul.ID,
 			UserLogin:   ul,
+		},
+	}, nil
+}
+
+const (
+	LoginStepChallenge         = "fi.mau.signal.challenge.captcha"
+	LoginStepChallengeComplete = "fi.mau.signal.challenge.complete"
+
+	captchaChallengeURL       = "https://signalcaptchas.org/challenge/generate.html"
+	captchaChallengeExtractJS = `new Promise(resolve => {
+	window.renderCallback = (scheme, sitekey, action, token) => resolve({captcha: [scheme, sitekey, action, token].join(".")})
+})`
+)
+
+func (s *SignalClient) Challenge(ctx context.Context) (bridgev2.LoginProcess, error) {
+	if s.Client == nil || s.Client.PendingChallenge() == nil {
+		return nil, nil
+	}
+	return &ChallengeLogin{Client: s}, nil
+}
+
+type ChallengeLogin struct {
+	Client *SignalClient
+}
+
+var _ bridgev2.LoginProcessCookies = (*ChallengeLogin)(nil)
+
+func (cl *ChallengeLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
+	return cl.captchaStep(msgStepChallengeInstructions), nil
+}
+
+func (cl *ChallengeLogin) Cancel() {}
+
+func (cl *ChallengeLogin) captchaStep(instructions *l10n.Template) *bridgev2.LoginStep {
+	return &bridgev2.LoginStep{
+		Type:         bridgev2.LoginStepTypeCookies,
+		StepID:       LoginStepChallenge,
+		Instructions: instructions.Message(),
+		CookiesParams: &bridgev2.LoginCookiesParams{
+			URL:        captchaChallengeURL,
+			ExtractJS:  captchaChallengeExtractJS,
+			JSRequired: true,
+			Fields: []bridgev2.LoginCookieField{{
+				ID:       "captcha",
+				Required: true,
+				Sources:  []bridgev2.LoginCookieFieldSource{{Type: bridgev2.LoginCookieTypeSpecial, Name: "captcha"}},
+			}},
+		},
+	}
+}
+
+func (cl *ChallengeLogin) SubmitCookies(ctx context.Context, cookies map[string]string) (*bridgev2.LoginStep, error) {
+	if cl.Client.Client == nil {
+		return nil, bridgev2.ErrNotLoggedIn
+	}
+	captcha := strings.TrimPrefix(strings.TrimSpace(cookies["captcha"]), "signalcaptcha://")
+	err := cl.Client.Client.SubmitCaptchaChallenge(ctx, captcha)
+	if errors.Is(err, signalmeow.ErrChallengeRejected) {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Signal rejected captcha challenge response")
+		return cl.captchaStep(msgStepChallengeRetryInstructions), nil
+	} else if err != nil && !errors.Is(err, signalmeow.ErrNoPendingChallenge) {
+		return nil, wrapRespError(err)
+	}
+	zerolog.Ctx(ctx).Info().Err(err).Msg("Captcha challenge resolved")
+	return &bridgev2.LoginStep{
+		Type:         bridgev2.LoginStepTypeComplete,
+		StepID:       LoginStepChallengeComplete,
+		Instructions: msgStepChallengeCompleteInstructions.Message(),
+		CompleteParams: &bridgev2.LoginCompleteParams{
+			UserLoginID: cl.Client.UserLogin.ID,
+			UserLogin:   cl.Client.UserLogin,
 		},
 	}, nil
 }

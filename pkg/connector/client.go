@@ -50,12 +50,15 @@ type SignalClient struct {
 	profileRefreshLock    sync.Mutex
 	profileRefreshQueue   exmaps.Set[uuid.UUID]
 	profileRefreshRunning bool
+
+	avatarRefreshLock sync.Mutex
 }
 
 var (
-	_ bridgev2.NetworkAPI                  = (*SignalClient)(nil)
-	_ bridgev2.BackgroundSyncingNetworkAPI = (*SignalClient)(nil)
-	_ bridgev2.StickerImportingNetworkAPI  = (*SignalClient)(nil)
+	_ bridgev2.NetworkAPI                   = (*SignalClient)(nil)
+	_ bridgev2.BackgroundSyncingNetworkAPI  = (*SignalClient)(nil)
+	_ bridgev2.StickerImportingNetworkAPI   = (*SignalClient)(nil)
+	_ bridgev2.ChallengeProvidingNetworkAPI = (*SignalClient)(nil)
 )
 
 var pushCfg = &bridgev2.PushConfig{

@@ -3,7 +3,6 @@ package matrixfmt
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -258,12 +257,7 @@ func (parser *HTMLParser) getAttribute(node *html.Node, attribute string) string
 
 // Digits counts the number of digits (and the sign, if negative) in an integer.
 func Digits(num int) int {
-	if num == 0 {
-		return 1
-	} else if num < 0 {
-		return Digits(-num) + 1
-	}
-	return int(math.Floor(math.Log10(float64(num))) + 1)
+	return len(strconv.Itoa(num))
 }
 
 func (parser *HTMLParser) listToString(node *html.Node, ctx Context) *EntityString {
@@ -404,6 +398,19 @@ func (parser *HTMLParser) tagToString(node *html.Node, ctx Context) *EntityStrin
 		return parser.nodeToTagAwareString(node.FirstChild, ctx)
 	case "hr":
 		return NewEntityString("---")
+	case "img":
+		_, isCustomEmoji := parser.maybeGetAttribute(node, "data-mx-emoticon")
+		alt := parser.getAttribute(node, "alt")
+		if alt == "" {
+			if isCustomEmoji {
+				alt = ":unnamed-emoji:"
+			} else {
+				alt = "[inline image]"
+			}
+		} else if isCustomEmoji && !strings.HasPrefix(alt, ":") && !strings.HasSuffix(alt, ":") {
+			alt = ":" + alt + ":"
+		}
+		return NewEntityString(alt)
 	case "pre":
 		var preStr *EntityString
 		var language string

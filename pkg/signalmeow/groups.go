@@ -17,6 +17,7 @@
 package signalmeow
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -27,7 +28,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
@@ -465,36 +465,38 @@ func decryptGroup(ctx context.Context, encryptedGroup *signalpb.Group, groupMast
 
 	groupSecretParams, err := libsignalgo.DeriveGroupSecretParamsFromMasterKey(masterKeyToBytes(groupMasterKey))
 	if err != nil {
-		log.Err(err).Msg("DeriveGroupSecretParamsFromMasterKey error")
-		return nil, err
+		return nil, fmt.Errorf("failed to derive group secret params: %w", err)
 	}
 
 	gid, err := groupIdentifierFromMasterKey(groupMasterKey)
 	if err != nil {
-		log.Err(err).Msg("groupIdentifierFromMasterKey error")
-		return nil, err
+		return nil, fmt.Errorf("failed to derive group identifier: %w", err)
 	}
 	decryptedGroup.GroupIdentifier = gid
 
 	titleBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedGroup.Title)
 	if err != nil {
-		return nil, err
+		log.Warn().Err(err).Msg("Failed to decrypt group title")
+	} else {
+		decryptedGroup.Title = cleanupStringProperty(titleBlob.GetTitle())
 	}
-	// The actual title is in the blob
-	decryptedGroup.Title = cleanupStringProperty(titleBlob.GetTitle())
 
-	descriptionBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedGroup.Description)
-	if err == nil {
-		// treat a failure in obtaining the description as non-fatal
-		decryptedGroup.Description = cleanupStringProperty(descriptionBlob.GetDescriptionText())
+	if len(encryptedGroup.Description) > 0 {
+		descriptionBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedGroup.Description)
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed to decrypt group description")
+		} else {
+			decryptedGroup.Description = cleanupStringProperty(descriptionBlob.GetDescriptionText())
+		}
 	}
 
 	if encryptedGroup.DisappearingMessagesTimer != nil && len(encryptedGroup.DisappearingMessagesTimer) > 0 {
 		timerBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedGroup.DisappearingMessagesTimer)
 		if err != nil {
-			return nil, err
+			log.Warn().Err(err).Msg("Failed to decrypt disappearing messages timer")
+		} else {
+			decryptedGroup.DisappearingMessagesDuration = timerBlob.GetDisappearingMessagesDuration()
 		}
-		decryptedGroup.DisappearingMessagesDuration = timerBlob.GetDisappearingMessagesDuration()
 	}
 
 	// These aren't encrypted
@@ -545,13 +547,13 @@ func decryptGroup(ctx context.Context, encryptedGroup *signalpb.Group, groupMast
 		encryptedUserID := libsignalgo.UUIDCiphertext(bannedMember.UserId)
 		serviceID, err := groupSecretParams.DecryptServiceID(encryptedUserID)
 		if err != nil {
-			log.Err(err).Msg("DecryptUUID UserId error")
-			return nil, err
+			log.Warn().Err(err).Msg("Failed to decrypt banned user")
+		} else {
+			decryptedGroup.BannedMembers = append(decryptedGroup.BannedMembers, &BannedMember{
+				ServiceID: serviceID,
+				Timestamp: bannedMember.Timestamp,
+			})
 		}
-		decryptedGroup.BannedMembers = append(decryptedGroup.BannedMembers, &BannedMember{
-			ServiceID: serviceID,
-			Timestamp: bannedMember.Timestamp,
-		})
 	}
 
 	if encryptedGroup.AccessControl != nil {
@@ -594,17 +596,7 @@ func encryptBlobIntoGroupProperty(groupSecretParams libsignalgo.GroupSecretParam
 }
 
 func cleanupStringProperty(property string) string {
-	// strip non-printable characters from the string
-	property = strings.Map(cleanupStringMapping, property)
-	// strip \n and \t from start and end of the property if it exists
-	return strings.TrimSpace(property)
-}
-
-func cleanupStringMapping(r rune) rune {
-	if unicode.IsGraphic(r) {
-		return r
-	}
-	return -1
+	return strings.TrimSpace(strings.ReplaceAll(property, "\x00", ""))
 }
 
 func decryptGroupAvatar(encryptedAvatar []byte, groupMasterKey types.SerializedGroupMasterKey) ([]byte, error) {
@@ -694,15 +686,14 @@ func (cli *Client) parseGroupResponse(ctx context.Context, response *http.Respon
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to cache group response")
 	}
 
-	// Store the profile keys in case they're new
 	for _, member := range group.Members {
-		err = cli.storeProfileKey(ctx, member.ACI, member.ProfileKey)
+		err = cli.storeProfileKeyIfMissing(ctx, member.ACI, member.ProfileKey)
 		if err != nil {
 			return nil, fmt.Errorf("failed to store profile key: %w", err)
 		}
 	}
 	for _, requestingMember := range group.RequestingMembers {
-		err = cli.storeProfileKey(ctx, requestingMember.ACI, requestingMember.ProfileKey)
+		err = cli.storeProfileKeyIfMissing(ctx, requestingMember.ACI, requestingMember.ProfileKey)
 		if err != nil {
 			return nil, fmt.Errorf("failed to store profile key: %w", err)
 		}
@@ -779,30 +770,35 @@ func (cli *Client) DecryptGroupChange(ctx context.Context, groupContext *signalp
 	encryptedGroupChange := &signalpb.GroupChange{}
 	err := proto.Unmarshal(groupChangeBytes, encryptedGroupChange)
 	if err != nil {
-		return nil, fmt.Errorf("Error unmarshalling group change: %w", err)
+		return nil, fmt.Errorf("failed to unmarshal group change: %w", err)
 	}
 	return cli.decryptGroupChange(ctx, encryptedGroupChange, groupMasterKey, true)
 }
 
-func (cli *Client) decryptGroupChange(ctx context.Context, encryptedGroupChange *signalpb.GroupChange, groupMasterKey types.SerializedGroupMasterKey, verifySignature bool) (*GroupChange, error) {
+func (cli *Client) decryptGroupChange(
+	ctx context.Context,
+	encryptedGroupChange *signalpb.GroupChange,
+	groupMasterKey types.SerializedGroupMasterKey,
+	verifySignature bool,
+) (*GroupChange, error) {
 	log := zerolog.Ctx(ctx).With().Str("action", "decrypt group change").Logger()
+	expectedGroupID, err := masterKeyToBytes(groupMasterKey).GroupIdentifier()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get group identifier from master key: %w", err)
+	}
 	serverSignature := encryptedGroupChange.ServerSignature
 	encryptedActionsBytes := encryptedGroupChange.Actions
 	var success bool
 	defer func() {
 		if !success {
-			rawGroupID, _ := masterKeyToBytes(groupMasterKey).GroupIdentifier()
-			if rawGroupID != nil {
-				cli.GroupCache.Delete(types.GroupIdentifier(rawGroupID.String()))
-			}
+			cli.GroupCache.Delete(types.GroupIdentifier(expectedGroupID.String()))
 		}
 	}()
 
-	var err error
 	if verifySignature {
 		err = libsignalgo.ServerPublicParamsVerifySignature(prodServerPublicParams, encryptedActionsBytes, libsignalgo.NotarySignature(serverSignature))
 		if err != nil {
-			return nil, fmt.Errorf("Failed to verify Server Signature: %w", err)
+			return nil, fmt.Errorf("failed to verify server signature: %w", err)
 		}
 	}
 
@@ -810,7 +806,14 @@ func (cli *Client) decryptGroupChange(ctx context.Context, encryptedGroupChange 
 
 	err = proto.Unmarshal(encryptedActionsBytes, &encryptedActions)
 	if err != nil {
-		return nil, fmt.Errorf("Error unmashalling group change actions: %w", err)
+		return nil, fmt.Errorf("failed to unmarshal group change actions: %w", err)
+	}
+	if verifySignature {
+		if len(encryptedActions.GroupId) != libsignalgo.GroupIdentifierLength {
+			return nil, fmt.Errorf("invalid group ID length: %d", len(encryptedActions.GroupId))
+		} else if !bytes.Equal(encryptedActions.GroupId, expectedGroupID[:]) {
+			return nil, fmt.Errorf("group ID mismatch: expected %s, got %s", expectedGroupID.String(), (*libsignalgo.GroupIdentifier)(encryptedActions.GroupId).String())
+		}
 	}
 
 	groupSecretParams, err := libsignalgo.DeriveGroupSecretParamsFromMasterKey(masterKeyToBytes(groupMasterKey))
@@ -836,21 +839,20 @@ func (cli *Client) decryptGroupChange(ctx context.Context, encryptedGroupChange 
 	if encryptedActions.ModifyTitle != nil {
 		titleBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedActions.ModifyTitle.Title)
 		if err != nil {
-			return nil, err
+			log.Warn().Err(err).Msg("Failed to decrypt group title change")
+		} else {
+			decryptedGroupChange.ModifyTitle = new(cleanupStringProperty(titleBlob.GetTitle()))
 		}
-		// The actual title is in the blob
-		newTitle := cleanupStringProperty(titleBlob.GetTitle())
-		decryptedGroupChange.ModifyTitle = &newTitle
 	}
 	if encryptedActions.ModifyAvatar != nil {
 		decryptedGroupChange.ModifyAvatar = &encryptedActions.ModifyAvatar.Avatar
 	}
 	if encryptedActions.ModifyDescription != nil {
 		descriptionBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedActions.ModifyDescription.Description)
-		if err == nil {
-			// treat a failure in obtaining the description as non-fatal
-			newDescription := cleanupStringProperty(descriptionBlob.GetDescriptionText())
-			decryptedGroupChange.ModifyDescription = &newDescription
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed to decrypt group description change")
+		} else {
+			decryptedGroupChange.ModifyDescription = new(cleanupStringProperty(descriptionBlob.GetDescriptionText()))
 		}
 	}
 
@@ -1246,6 +1248,7 @@ func (cli *Client) EncryptAndSignGroupChange(ctx context.Context, decryptedGroup
 		encryptedMember, encryptedPendingMember, err := cli.encryptMember(ctx, &addMember.GroupMember, &groupSecretParams)
 		if err != nil {
 			log.Err(err).Msg("Failed to encrypt GroupMember")
+			return nil, err
 		}
 		if encryptedMember != nil {
 			groupChangeActions.AddMembers = append(groupChangeActions.AddMembers, &signalpb.GroupChange_Actions_AddMemberAction{
@@ -1428,6 +1431,9 @@ func (cli *Client) encryptMember(ctx context.Context, member *GroupMember, group
 	log := zerolog.Ctx(ctx)
 	expiringProfileKeyCredential, err := cli.FetchExpiringProfileKeyCredentialById(ctx, member.ACI)
 	if err != nil {
+		if member.ACI == cli.Store.ACI {
+			return nil, nil, fmt.Errorf("failed to get own expiring profile key credential: %w", err)
+		}
 		log.Err(err).Msg("failed getting expiring profile key credential for member, trying to encrypt as PendingMember")
 		pendingMember := PendingMember{
 			ServiceID:     member.UserServiceID(),
@@ -1675,6 +1681,7 @@ func (cli *Client) EncryptGroup(ctx context.Context, decryptedGroup *Group, grou
 		encryptedMember, encryptedPendingMember, err := cli.encryptMember(ctx, member, &groupSecretParams)
 		if err != nil {
 			log.Err(err).Msg("Failed to encrypt GroupMember")
+			return nil, err
 		}
 		if encryptedMember != nil {
 			encryptedGroup.Members = append(encryptedGroup.Members, encryptedMember)

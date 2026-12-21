@@ -156,8 +156,8 @@ func (s *SignalClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Ma
 		return nil, wrapConversionError(err)
 	}
 	return s.doSendMessage(ctx, msg, converted, &signalid.MessageMetadata{
-		ContainsAttachments: msgconv.ContainsAttachments(converted),
-		ViewOnce:            converted.GetIsViewOnce(),
+		AttachmentType: msgconv.GetAttachmentType(converted),
+		ViewOnce:       converted.GetIsViewOnce(),
 	})
 }
 
@@ -192,7 +192,7 @@ func (s *SignalClient) doSendMessage(
 
 func (s *SignalClient) HandleMatrixViewLimitedMedia(ctx context.Context, msg *bridgev2.MatrixViewLimitedMedia) error {
 	meta, ok := msg.Message.Metadata.(*signalid.MessageMetadata)
-	if !ok || !meta.ViewOnce || !meta.ContainsAttachments || msg.Content == nil || *msg.Content != (event.BeeperViewLimitedMedia{Type: "count", Count: 1}) {
+	if !ok || !meta.ViewOnce || !meta.ContainsAttachments() || msg.Content == nil || *msg.Content != (event.BeeperViewLimitedMedia{Type: "count", Count: 1}) {
 		return bridgev2.ErrUnsupportedViewLimitedType
 	}
 	sender, timestamp, err := signalid.ParseMessageID(msg.Message.ID)
@@ -244,7 +244,7 @@ func (s *SignalClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.Matri
 	}
 	prevID := msg.EditTarget.ID
 	msg.EditTarget.ID = signalid.MakeMessageID(s.Client.Store.ACI, ts)
-	msg.EditTarget.Metadata = &signalid.MessageMetadata{ContainsAttachments: msgconv.ContainsAttachments(converted)}
+	msg.EditTarget.Metadata = &signalid.MessageMetadata{AttachmentType: msgconv.GetAttachmentType(converted)}
 	msg.EditTarget.EditCount++
 	if prevID != msg.EditTarget.ID {
 		err = s.Main.Bridge.DB.DoTxn(ctx, nil, func(ctx context.Context) error {

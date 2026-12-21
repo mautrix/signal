@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -71,8 +72,10 @@ func (mc *MessageConverter) ToSignal(
 				AuthorAciBinary: authorACI[:],
 				Type:            signalpb.DataMessage_Quote_NORMAL.Enum(),
 			}
-			if replyTo.Metadata.(*signalid.MessageMetadata).ContainsAttachments {
-				dm.Quote.Attachments = make([]*signalpb.DataMessage_Quote_QuotedAttachment, 1)
+			if replyMeta := replyTo.Metadata.(*signalid.MessageMetadata); replyMeta.ContainsAttachments() {
+				dm.Quote.Attachments = []*signalpb.DataMessage_Quote_QuotedAttachment{{
+					ContentType: &replyMeta.AttachmentType,
+				}}
 			}
 		}
 	}
@@ -202,9 +205,9 @@ func (mc *MessageConverter) convertFileToSignal(ctx context.Context, evt *event.
 		mime = http.DetectContentType(data)
 	}
 	if content.MSC3245Voice != nil && mime != "audio/aac" && ffmpeg.Supported() {
-		data, err = ffmpeg.ConvertBytes(ctx, data, ".aac", []string{}, []string{"-c:a", "aac"}, mime)
+		data, err = ffmpeg.ConvertBytes(ctx, data, ".aac", []string{"-f", "ogg"}, []string{"-c:a", "aac"}, mime)
 		if err != nil {
-			return nil, fmt.Errorf("%w (voice to aac): %w", bridgev2.ErrMediaConvertFailed, err)
+			return nil, fmt.Errorf("%w (ogg to aac): %w", bridgev2.ErrMediaConvertFailed, err)
 		}
 		mime = "audio/aac"
 		fileName += ".aac"
@@ -216,7 +219,7 @@ func (mc *MessageConverter) convertFileToSignal(ctx context.Context, evt *event.
 			if !ffmpeg.Supported() {
 				return nil, fmt.Errorf("%w: converting gif stickers is not supported", bridgev2.ErrUnsupportedMediaType)
 			}
-			data, err = ffmpeg.ConvertBytes(ctx, data, ".apng", []string{}, []string{}, mime)
+			data, err = ffmpeg.ConvertBytes(ctx, data, ".apng", []string{"-f", "gif"}, []string{"-c:v", "apng"}, mime)
 			if err != nil {
 				return nil, fmt.Errorf("%w (gif to apng): %w", bridgev2.ErrMediaConvertFailed, err)
 			}
@@ -259,9 +262,15 @@ func parseGeoURI(uri string) (lat, long string, err error) {
 	splitCoordinates := strings.Split(coordinates, ",")
 	if len(splitCoordinates) != 2 {
 		err = fmt.Errorf("didn't find exactly two numbers separated by a comma")
-	} else {
-		lat = splitCoordinates[0]
-		long = splitCoordinates[1]
+		return
 	}
+	latFloat, latErr := strconv.ParseFloat(splitCoordinates[0], 64)
+	longFloat, longErr := strconv.ParseFloat(splitCoordinates[1], 64)
+	if latErr != nil || longErr != nil || !(latFloat >= -90 && latFloat <= 90) || !(longFloat >= -180 && longFloat <= 180) {
+		err = fmt.Errorf("invalid coordinates")
+		return
+	}
+	lat = strconv.FormatFloat(latFloat, 'f', -1, 64)
+	long = strconv.FormatFloat(longFloat, 'f', -1, 64)
 	return
 }

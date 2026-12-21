@@ -24,6 +24,7 @@ import (
 	mrand "math/rand/v2"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -52,6 +53,7 @@ type ProvisioningState int
 const (
 	StateProvisioningError ProvisioningState = iota
 	StateProvisioningURLReceived
+	StateProvisioningProcessingResponse
 	StateProvisioningDataReceived
 )
 
@@ -61,6 +63,8 @@ func (s ProvisioningState) String() string {
 		return "StateProvisioningError"
 	case StateProvisioningURLReceived:
 		return "StateProvisioningURLReceived"
+	case StateProvisioningProcessingResponse:
+		return "StateProvisioningProcessingResponse"
 	case StateProvisioningDataReceived:
 		return "StateProvisioningDataReceived"
 	default:
@@ -73,6 +77,7 @@ type ProvisioningResponse struct {
 	State            ProvisioningState
 	ProvisioningURL  string
 	ProvisioningData *store.DeviceData
+	AllowContinue    func()
 	Err              error
 }
 
@@ -115,7 +120,7 @@ func PerformProvisioning(ctx context.Context, deviceStore store.DeviceStore, dev
 		}
 		c <- ProvisioningResponse{State: StateProvisioningURLReceived, ProvisioningURL: provisioningURL, Err: err}
 
-		provisioningMessage, err := continueProvisioning(timeoutCtx, ws, provisioningCipher)
+		provisioningMessage, err := continueProvisioning(timeoutCtx, ws, provisioningCipher, c)
 		if err != nil {
 			log.Err(err).Msg("Failed to send provisioning continue request")
 			c <- ProvisioningResponse{State: StateProvisioningError, Err: err}
@@ -151,6 +156,11 @@ func finishProvisioning(
 	aciIdentityKeyPair, err := libsignalgo.NewIdentityKeyPair(aciPublicKey, aciPrivateKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create aci identity key pair: %w", err)
+	}
+	if len(provisioningMessage.GetProfileKey()) != libsignalgo.ProfileKeyLength {
+		return nil, fmt.Errorf("invalid profile key length %d", len(provisioningMessage.GetProfileKey()))
+	} else if provisioningMessage.ProvisioningCode == nil {
+		return nil, fmt.Errorf("missing provisioning code")
 	}
 	profileKey := libsignalgo.ProfileKey(provisioningMessage.GetProfileKey())
 
@@ -339,7 +349,7 @@ func startProvisioning(ctx context.Context, ws *websocket.Conn, provisioningCiph
 	return provisioningURL, nil
 }
 
-func continueProvisioning(ctx context.Context, ws *websocket.Conn, provisioningCipher *ProvisioningCipher) (*signalpb.ProvisionMessage, error) {
+func continueProvisioning(ctx context.Context, ws *websocket.Conn, provisioningCipher *ProvisioningCipher, c chan ProvisioningResponse) (*signalpb.ProvisionMessage, error) {
 	envelope := &signalpb.ProvisionEnvelope{}
 	msg := &signalpb.WebSocketMessage{}
 	err := wspb.Read(ctx, ws, msg)
@@ -355,6 +365,18 @@ func continueProvisioning(ctx context.Context, ws *websocket.Conn, provisioningC
 		err = proto.Unmarshal(msg.Request.Body, envelope)
 		if err != nil {
 			return nil, fmt.Errorf("failed to unmarshal provisioning message: %w", err)
+		}
+
+		cont := make(chan struct{})
+		c <- ProvisioningResponse{State: StateProvisioningProcessingResponse, AllowContinue: sync.OnceFunc(func() {
+			close(cont)
+		})}
+		select {
+		case <-cont:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("context done while waiting for provisioning continue: %w", ctx.Err())
+		case <-time.After(10 * time.Second):
+			return nil, fmt.Errorf("timeout waiting for provisioning continue")
 		}
 
 		response := web.CreateWSResponse(ctx, *msg.Request.Id, 200)
@@ -452,6 +474,9 @@ func confirmDevice(
 		"aciPqLastResortPreKey": aciPQLastResortPreKeyJSON,
 	}
 	if hasE164 {
+		if pniSignedPreKey == nil || pniPQLastResortPreKey == nil {
+			panic(fmt.Errorf("pni keys are nil while hasE164 is true"))
+		}
 		accountAttributes["pniRegistrationId"] = pniRegistrationID
 		data["pniSignedPreKey"], err = SignedPreKeyToJSON(pniSignedPreKey)
 		if err != nil {

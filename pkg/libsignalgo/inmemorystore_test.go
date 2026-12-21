@@ -199,6 +199,10 @@ func (ps *InMemorySignalProtocolStore) IsTrustedIdentity(ctx context.Context, th
 	}
 }
 
+func (ps *InMemorySignalProtocolStore) RecordReceivedIdentity(ctx context.Context, theirServiceID libsignalgo.ServiceID, identityKey *libsignalgo.IdentityKey) error {
+	return nil
+}
+
 // Implementation of the PreKeyStore interface
 
 func (ps *InMemorySignalProtocolStore) LoadPreKey(ctx context.Context, id uint32) (*libsignalgo.PreKeyRecord, error) {
@@ -228,6 +232,10 @@ func (ps *InMemorySignalProtocolStore) StoreSignedPreKey(context context.Context
 
 type BadInMemorySignalProtocolStore struct {
 	*InMemorySignalProtocolStore
+}
+
+func (ps *BadInMemorySignalProtocolStore) RecordReceivedIdentity(ctx context.Context, theirServiceID libsignalgo.ServiceID, identityKey *libsignalgo.IdentityKey) error {
+	return errors.New("Test error")
 }
 
 func (ps *BadInMemorySignalProtocolStore) LoadPreKey(ctx context.Context, id uint32) (*libsignalgo.PreKeyRecord, error) {
