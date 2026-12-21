@@ -184,6 +184,7 @@ func (s *SignalClient) doSendMessage(
 	return &bridgev2.MatrixMessageResponse{
 		DB:            dbMsg,
 		RemovePending: networkid.TransactionID(msgID),
+		StreamOrder:   int64(ts),
 	}, nil
 }
 
