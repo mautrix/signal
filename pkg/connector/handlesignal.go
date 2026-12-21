@@ -655,14 +655,25 @@ func (s *SignalClient) checkGroupPortalAccess(ctx context.Context, portalKey net
 		}
 		return true, nil
 	}
+	if sender == uuid.Nil || sender == s.Client.Store.ACI {
+		ups, dbErr := s.Main.Bridge.DB.UserPortal.GetAllInPortal(ctx, portalKey)
+		if dbErr != nil {
+			return false, dbErr
+		}
+		if len(ups) == 1 && ups[0].UserMXID == s.UserLogin.UserMXID && ups[0].LoginID == s.UserLogin.ID {
+			return true, nil
+		}
+	}
 	if s.Client.GroupCache.IsUnauthorized(groupID) {
 		return false, nil
 	}
 	group, _, err := s.Client.RetrieveGroupByID(ctx, groupID, 0)
 	if err != nil {
-		if errors.Is(err, signalmeow.AuthorizationFailedError) ||
-			errors.Is(err, signalmeow.NotFoundError) ||
-			errors.Is(err, signalmeow.ErrGroupMasterKeyNotFound) {
+		if errors.Is(err, signalmeow.AuthorizationFailedError) || errors.Is(err, signalmeow.NotFoundError) {
+			s.Client.GroupCache.MarkUnauthorized(groupID)
+			return false, nil
+		}
+		if errors.Is(err, signalmeow.ErrGroupMasterKeyNotFound) {
 			return false, nil
 		}
 		return false, err
