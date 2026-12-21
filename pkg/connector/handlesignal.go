@@ -93,6 +93,8 @@ func (s *SignalClient) handleSignalEvent(rawEvt events.SignalEvent) bool {
 		if evt.ACI != s.Client.Store.ACI {
 			s.queueProfileRefresh(evt.ACI)
 		}
+	case *events.LocalProfileChanged:
+		go s.refreshOwnProfile(s.UserLogin.Log.With().Str("action", "refresh own profile").Logger().WithContext(s.Main.Bridge.BackgroundCtx))
 	default:
 		s.UserLogin.Log.Warn().Type("event_type", evt).Msg("Unrecognized signalmeow event type")
 	}

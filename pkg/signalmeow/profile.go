@@ -71,9 +71,10 @@ type ProfileResponse struct {
 
 	UnrestrictedUnidentifiedAccess bool `json:"UnrestrictedUnidentifiedAccess"`
 
+	PhoneNumberSharing []byte `json:"phoneNumberSharing"`
+	PaymentAddress     []byte `json:"paymentAddress"`
+
 	//Badges             []any  `json:"badges"`
-	//PhoneNumberSharing []byte `json:"phoneNumberSharing"`
-	//PaymentAddress     []byte `json:"paymentAddress"`
 }
 
 type ProfileCache struct {
@@ -265,6 +266,46 @@ var (
 )
 
 func (cli *Client) fetchProfileWithRequestAndKey(ctx context.Context, signalID uuid.UUID, credentialRequest []byte, profileKey *libsignalgo.ProfileKey) (*types.Profile, error) {
+	profileResponse, err := cli.fetchProfileResponse(ctx, signalID, credentialRequest, profileKey)
+	if err != nil {
+		return nil, err
+	}
+	var profile types.Profile
+	profile.FetchedAt = time.Now()
+	if len(profileResponse.Name) > 0 {
+		profile.Name, err = decryptString(profileKey, profileResponse.Name)
+		if err != nil {
+			return nil, fmt.Errorf("error decrypting profile name: %w", err)
+		}
+		// TODO store first and last name separately instead of removing the separator
+		profile.Name = strings.ReplaceAll(profile.Name, "\x00", " ")
+	}
+	if len(profileResponse.About) > 0 {
+		profile.About, err = decryptString(profileKey, profileResponse.About)
+		if err != nil {
+			return nil, fmt.Errorf("error decrypting profile about: %w", err)
+		}
+	}
+	if len(profileResponse.AboutEmoji) > 0 {
+		profile.AboutEmoji, err = decryptString(profileKey, profileResponse.AboutEmoji)
+		if err != nil {
+			return nil, fmt.Errorf("error decrypting profile aboutEmoji: %w", err)
+		}
+	}
+	// TODO store other metadata fields?
+	if profileResponse.Avatar == "" {
+		profile.AvatarPath = "clear"
+	} else {
+		profile.AvatarPath = profileResponse.Avatar
+	}
+	profile.Credential = profileResponse.Credential
+	profile.Key = *profileKey
+
+	return &profile, nil
+}
+
+// fetchProfileResponse fetches the versioned profile of signalID with its fields still encrypted.
+func (cli *Client) fetchProfileResponse(ctx context.Context, signalID uuid.UUID, credentialRequest []byte, profileKey *libsignalgo.ProfileKey) (*ProfileResponse, error) {
 	log := zerolog.Ctx(ctx)
 	profileKeyVersion, err := profileKey.GetProfileKeyVersion(signalID)
 	if err != nil {
@@ -298,8 +339,6 @@ func (cli *Client) fetchProfileWithRequestAndKey(ctx context.Context, signalID u
 	if err != nil {
 		return nil, fmt.Errorf("error sending request: %w", err)
 	}
-	var profile types.Profile
-	profile.FetchedAt = time.Now()
 	logEvt := log.Trace().Uint32("status_code", resp.GetStatus()).Str("resp_message", resp.GetMessage())
 	if logEvt.Enabled() {
 		if json.Valid(resp.Body) {
@@ -324,36 +363,7 @@ func (cli *Client) fetchProfileWithRequestAndKey(ctx context.Context, signalID u
 	if err != nil {
 		return nil, fmt.Errorf("error unmarshalling profile response: %w", err)
 	}
-	if len(profileResponse.Name) > 0 {
-		profile.Name, err = decryptString(profileKey, profileResponse.Name)
-		if err != nil {
-			return nil, fmt.Errorf("error decrypting profile name: %w", err)
-		}
-		// TODO store first and last name separately instead of removing the separator
-		profile.Name = strings.ReplaceAll(profile.Name, "\x00", " ")
-	}
-	if len(profileResponse.About) > 0 {
-		profile.About, err = decryptString(profileKey, profileResponse.About)
-		if err != nil {
-			return nil, fmt.Errorf("error decrypting profile about: %w", err)
-		}
-	}
-	if len(profileResponse.AboutEmoji) > 0 {
-		profile.AboutEmoji, err = decryptString(profileKey, profileResponse.AboutEmoji)
-		if err != nil {
-			return nil, fmt.Errorf("error decrypting profile aboutEmoji: %w", err)
-		}
-	}
-	// TODO store other metadata fields?
-	if profileResponse.Avatar == "" {
-		profile.AvatarPath = "clear"
-	} else {
-		profile.AvatarPath = profileResponse.Avatar
-	}
-	profile.Credential = profileResponse.Credential
-	profile.Key = *profileKey
-
-	return &profile, nil
+	return &profileResponse, nil
 }
 
 func (cli *Client) DownloadUserAvatar(ctx context.Context, avatarPath string, profileKey libsignalgo.ProfileKey) ([]byte, error) {

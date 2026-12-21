@@ -461,6 +461,18 @@ func (cli *Client) SendContactSyncRequest(ctx context.Context) error {
 	return nil
 }
 
+// SendFetchLatestLocalProfile tells the account's other devices that its own profile changed.
+func (cli *Client) SendFetchLatestLocalProfile(ctx context.Context) error {
+	_, err := cli.sendContent(ctx, cli.Store.ACIServiceID(), uint64(time.Now().UnixMilli()), WrapSyncMessage(&signalpb.SyncMessage{
+		Content: &signalpb.SyncMessage_FetchLatest_{
+			FetchLatest: &signalpb.SyncMessage_FetchLatest{
+				Type: signalpb.SyncMessage_FetchLatest_LOCAL_PROFILE.Enum(),
+			},
+		},
+	}), 0, false, nil, nil)
+	return err
+}
+
 func (cli *Client) SendStorageMasterKeyRequest(ctx context.Context) error {
 	log := zerolog.Ctx(ctx).With().
 		Str("action", "send key sync request").

@@ -245,6 +245,7 @@ var signalGeneralCaps = &bridgev2.NetworkGeneralCapabilities{
 	DeleteAllParts:       true,
 	Provisioning: bridgev2.ProvisioningCapabilities{
 		ImagePackImport: true,
+		ProfileUpdate:   true,
 		ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{
 			CreateDM:       true,
 			LookupPhone:    true,

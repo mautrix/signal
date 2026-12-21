@@ -17,7 +17,6 @@
 package signalmeow
 
 import (
-	"bytes"
 	"context"
 	"crypto/hkdf"
 	"crypto/sha256"
@@ -25,9 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
-	"net/textproto"
 	"sync"
 
 	"go.mau.fi/util/exerrors"
@@ -94,50 +91,15 @@ type stickerUploadAttributes struct {
 }
 
 func (sua *stickerUploadAttributes) makeFormBody(encryptedData []byte) (*web.HTTPReqOpt, error) {
-	var buf bytes.Buffer
-	writer := multipart.NewWriter(&buf)
-	var closed bool
-	// This isn't necessary in practice, just do it to avoid linter warnings
-	defer func() {
-		if !closed {
-			_ = writer.Close()
-		}
-	}()
-	fields := map[string]string{
-		"key":              sua.Key,
-		"acl":              sua.ACL,
-		"policy":           sua.Policy,
-		"x-amz-algorithm":  sua.Algorithm,
-		"x-amz-credential": sua.Credential,
-		"x-amz-date":       sua.Date,
-		"Content-Type":     "application/octet-stream",
-	}
-	for key, value := range fields {
-		err := writer.WriteField(key, value)
-		if err != nil {
-			return nil, fmt.Errorf("failed to write multipart field %s: %w", key, err)
-		}
-	}
-	filePart, err := writer.CreatePart(textproto.MIMEHeader{
-		"Content-Type":        []string{"application/octet-stream"},
-		"Content-Disposition": []string{`form-data; name="file"`},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create multipart file part: %w", err)
-	}
-	_, err = filePart.Write(encryptedData)
-	if err != nil {
-		return nil, fmt.Errorf("failed to write file data to multipart body: %w", err)
-	}
-	err = writer.Close()
-	if err != nil {
-		return nil, fmt.Errorf("failed to close multipart writer: %w", err)
-	}
-	closed = true
-	return &web.HTTPReqOpt{
-		Body:        buf.Bytes(),
-		ContentType: web.ContentType(writer.FormDataContentType()),
-	}, nil
+	return makeCDNPostForm([]formField{
+		{"key", sua.Key},
+		{"acl", sua.ACL},
+		{"policy", sua.Policy},
+		{"x-amz-algorithm", sua.Algorithm},
+		{"x-amz-credential", sua.Credential},
+		{"x-amz-date", sua.Date},
+		{"Content-Type", "application/octet-stream"},
+	}, encryptedData)
 }
 
 func (sua *stickerUploadAttributes) upload(ctx context.Context, packKey, fileData []byte) error {

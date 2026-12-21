@@ -760,6 +760,10 @@ func (cli *Client) handleSyncMessage(ctx context.Context, msg *signalpb.SyncMess
 		case signalpb.SyncMessage_FetchLatest_STORAGE_MANIFEST:
 			log.Debug().Msg("Received storage manifest fetch latest notice")
 			cli.QueueStorageSync(ctx)
+		case signalpb.SyncMessage_FetchLatest_LOCAL_PROFILE:
+			log.Debug().Msg("Received local profile fetch latest notice")
+			cli.dropCachedProfile(cli.Store.ACI)
+			cli.handleEvent(&events.LocalProfileChanged{})
 		default:
 			log.Debug().
 				Stringer("fetch_latest_type", content.FetchLatest.GetType()).
