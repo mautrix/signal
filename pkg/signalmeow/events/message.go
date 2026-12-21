@@ -44,6 +44,7 @@ func (*ChallengeChanged) isSignalEvent()       {}
 func (*LoggedOut) isSignalEvent()              {}
 func (*IdentityChange) isSignalEvent()         {}
 func (*ProfileKeyChanged) isSignalEvent()      {}
+func (*LocalProfileChanged) isSignalEvent()    {}
 
 type MessageInfo struct {
 	Sender uuid.UUID
@@ -126,3 +127,6 @@ type IdentityChange struct {
 type ProfileKeyChanged struct {
 	ACI uuid.UUID
 }
+
+// LocalProfileChanged is emitted when another device says the account's own profile changed.
+type LocalProfileChanged struct{}
