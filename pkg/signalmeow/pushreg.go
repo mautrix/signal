@@ -39,7 +39,8 @@ func (cli *Client) registerPush(ctx context.Context, pushType string, data any) 
 	var resp *signalpb.WebSocketResponseMessage
 	var err error
 	if data != nil {
-		body, err := json.Marshal(data)
+		var body []byte
+		body, err = json.Marshal(data)
 		if err != nil {
 			return err
 		}

@@ -490,7 +490,7 @@ func decryptGroup(ctx context.Context, encryptedGroup *signalpb.Group, groupMast
 		}
 	}
 
-	if encryptedGroup.DisappearingMessagesTimer != nil && len(encryptedGroup.DisappearingMessagesTimer) > 0 {
+	if len(encryptedGroup.DisappearingMessagesTimer) > 0 {
 		timerBlob, err := decryptGroupPropertyIntoBlob(groupSecretParams, encryptedGroup.DisappearingMessagesTimer)
 		if err != nil {
 			log.Warn().Err(err).Msg("Failed to decrypt disappearing messages timer")

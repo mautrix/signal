@@ -675,6 +675,9 @@ func (mc *MessageConverter) reuploadAttachment(ctx context.Context, att *signalp
 			return nil, err
 		}
 		content.URL, content.File, err = mc.Bridge.GenerateContentURI(ctx, getPortal(ctx).MXID, mediaID)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		err = mc.actuallyReuploadAttachment(ctx, content, att, attMap)
 		if err != nil {

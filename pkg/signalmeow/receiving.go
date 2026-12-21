@@ -480,7 +480,7 @@ func (cli *Client) handleDecryptedResult(
 	// result.Err is set if there was an error during decryption and we
 	// should notifiy the user that the message could not be decrypted
 	if result.Err != nil {
-		if errors.Is(result.Err, EventAlreadyProcessed) {
+		if errors.Is(result.Err, ErrEventAlreadyProcessed) {
 			log.Debug().Err(result.Err).
 				Bool("urgent", envelope.GetUrgent()).
 				Stringer("content_hint", result.ContentHint).

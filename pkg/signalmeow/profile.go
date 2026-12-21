@@ -402,6 +402,7 @@ func decryptString(key *libsignalgo.ProfileKey, encryptedText []byte) (string, e
 	return string(bytes.TrimRight(data, "\x00")), nil
 }
 
+//lint:ignore U1000 this will be needed for sending profile changes
 func encryptString(key libsignalgo.ProfileKey, plaintext string, paddedLength int) ([]byte, error) {
 	inputLength := len(plaintext)
 	if inputLength > paddedLength {

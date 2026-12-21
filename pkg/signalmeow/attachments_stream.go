@@ -28,8 +28,6 @@ import (
 	"hash"
 	"io"
 	"os"
-
-	"google.golang.org/protobuf/proto"
 )
 
 func verifyMACStream(hmacKey [32]byte, input io.Reader, totalSize int64) (bool, error) {
@@ -167,16 +165,4 @@ func splitChunksStream(input io.Reader, callback func([]byte) error) error {
 			return err
 		}
 	}
-}
-
-func splitProtoChunksStream[ChunkType proto.Message](input io.Reader, callback func(ChunkType) error) error {
-	protoReflect := (*new(ChunkType)).ProtoReflect()
-	return splitChunksStream(input, func(buf []byte) error {
-		msg := protoReflect.New().Interface().(ChunkType)
-		err := proto.Unmarshal(buf, msg)
-		if err != nil {
-			return fmt.Errorf("failed to unmarshal chunk: %w", err)
-		}
-		return callback(msg)
-	})
 }

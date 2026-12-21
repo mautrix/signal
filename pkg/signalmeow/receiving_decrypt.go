@@ -115,7 +115,7 @@ func (cli *Client) decryptEnvelope(
 	}
 }
 
-var EventAlreadyProcessed = errors.New("event was already processed")
+var ErrEventAlreadyProcessed = errors.New("event was already processed")
 
 func (cli *Client) bufferedDecryptTxn(ctx context.Context, ciphertext []byte, serverTimestamp uint64, decrypt func(context.Context) ([]byte, error)) (plaintext []byte, ciphertextHash [32]byte, err error) {
 	ciphertextHash = sha256.Sum256(ciphertext)
@@ -133,7 +133,7 @@ func (cli *Client) bufferedDecryptTxn(ctx context.Context, ciphertext []byte, se
 				Hex("ciphertext_hash", ciphertextHash[:]).
 				Time("insertion_time", insertTime).
 				Msg("Returning event already processed error")
-			err = fmt.Errorf("%w at %s", EventAlreadyProcessed, insertTime.String())
+			err = fmt.Errorf("%w at %s", ErrEventAlreadyProcessed, insertTime.String())
 		} else {
 			zerolog.Ctx(ctx).Debug().
 				Hex("ciphertext_hash", ciphertextHash[:]).

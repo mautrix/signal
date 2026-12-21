@@ -112,7 +112,7 @@ type MyMessages struct {
 
 func padBlock(block *[]byte, pos int) error {
 	if pos >= len(*block) {
-		return errors.New("Padding error: position exceeds block length")
+		return errors.New("padding error: position exceeds block length")
 	}
 
 	(*block)[pos] = 0x80
@@ -125,7 +125,7 @@ func padBlock(block *[]byte, pos int) error {
 
 func addPadding(version uint32, contents []byte) ([]byte, error) {
 	if version < 2 {
-		return nil, fmt.Errorf("Unknown version %d", version)
+		return nil, fmt.Errorf("unknown version %d", version)
 	} else if version == 2 {
 		return contents, nil
 	} else {
@@ -143,7 +143,7 @@ func addPadding(version uint32, contents []byte) ([]byte, error) {
 
 		err := padBlock(&buffer, messageLength)
 		if err != nil {
-			return nil, fmt.Errorf("Invalid message padding: %w", err)
+			return nil, fmt.Errorf("invalid message padding: %w", err)
 		}
 		return buffer, nil
 	}

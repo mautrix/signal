@@ -196,7 +196,6 @@ func TestSessionCipherWithBadStore(t *testing.T) {
 	assert.NoError(t, err)
 	bobCiphertext, err := libsignalgo.DeserializePreKeyMessage(aliceCiphertextSerialized)
 	assert.NoError(t, err)
-	t.Skip("This test is broken") // TODO fix
 	_, err = libsignalgo.DecryptPreKey(ctx, bobCiphertext, aliceAddress, bobAddress, bobStore, bobStore, bobStore, bobStore, bobStore)
 	require.Error(t, err)
 	assert.Equal(t, "Test error", err.Error())

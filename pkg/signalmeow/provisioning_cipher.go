@@ -89,14 +89,14 @@ func (c *ProvisioningCipher) Decrypt(env *signalpb.ProvisionEnvelope) (*signalpb
 
 	agreement, err := c.keyPair.GetPrivateKey().Agree(masterEphemeral)
 	if err != nil {
-		return nil, fmt.Errorf("unable to agree on key: %w", err)
+		return nil, fmt.Errorf("failed to agree on key: %w", err)
 	}
 
 	sharedSecrets := make([]byte, 64)
 	hkdfReader := hkdf.New(sha256.New, agreement, nil, []byte("TextSecure Provisioning Message"))
 
 	if _, err := io.ReadFull(hkdfReader, sharedSecrets); err != nil {
-		return nil, fmt.Errorf("unable to read from hkdfReader: %w", err)
+		return nil, fmt.Errorf("failed to read from hkdfReader: %w", err)
 	}
 
 	parts1 := sharedSecrets[:32]
@@ -106,7 +106,7 @@ func (c *ProvisioningCipher) Decrypt(env *signalpb.ProvisionEnvelope) (*signalpb
 	verifier.Write(ivAndCipherText)
 	ourMac := verifier.Sum(nil)
 	if len(ourMac) != len(mac) {
-		return nil, fmt.Errorf("Invalid MAC length: ourmac:%d mac:%d", len(ourMac), len(mac))
+		return nil, fmt.Errorf("invalid MAC length: ourmac:%d mac:%d", len(ourMac), len(mac))
 	}
 	if !hmac.Equal(ourMac[:32], mac) {
 		return nil, fmt.Errorf("invalid MAC: %v", ourMac)
@@ -114,7 +114,7 @@ func (c *ProvisioningCipher) Decrypt(env *signalpb.ProvisionEnvelope) (*signalpb
 
 	block, err := aes.NewCipher(parts1)
 	if err != nil {
-		return nil, fmt.Errorf("unable to create cipher: %w", err)
+		return nil, fmt.Errorf("failed to create cipher: %w", err)
 	}
 
 	if len(cipherText)%aes.BlockSize != 0 {
@@ -126,13 +126,13 @@ func (c *ProvisioningCipher) Decrypt(env *signalpb.ProvisionEnvelope) (*signalpb
 
 	decrypted, err := UnpadPKCS7(decryptedWithPadding)
 	if err != nil {
-		return nil, fmt.Errorf("unable to unpad: %w", err)
+		return nil, fmt.Errorf("failed to unpad: %w", err)
 	}
 
 	message := &signalpb.ProvisionMessage{}
 	err = proto.Unmarshal(decrypted, message)
 	if err != nil {
-		return nil, fmt.Errorf("unable to unmarshal ProvisionMessage: %w", err)
+		return nil, fmt.Errorf("failed to unmarshal ProvisionMessage: %w", err)
 	}
 
 	return message, nil
@@ -149,7 +149,7 @@ func UnpadPKCS7(data []byte) ([]byte, error) {
 	}
 
 	// Check that all the padding bytes are correct
-	for i := 0; i < paddingLen; i++ {
+	for i := range paddingLen {
 		if data[len(data)-1-i] != byte(paddingLen) {
 			return nil, errors.New("invalid padding")
 		}

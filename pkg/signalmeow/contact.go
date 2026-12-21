@@ -132,7 +132,7 @@ func unmarshalContactDetailsMessages(byteStream []byte) ([]*signalpb.ContactDeta
 		// Read the length prefix (varint) of the next Protobuf message
 		msgLen, err := binary.ReadUvarint(buf)
 		if err != nil {
-			return nil, nil, fmt.Errorf("Failed to read message length: %v", err)
+			return nil, nil, fmt.Errorf("failed to read message length: %w", err)
 		}
 
 		// If no more bytes are left to read, break the loop
@@ -150,7 +150,7 @@ func unmarshalContactDetailsMessages(byteStream []byte) ([]*signalpb.ContactDeta
 		// Unmarshal the Protobuf message into a ContactDetails object
 		contactDetails := &signalpb.ContactDetails{}
 		if err := proto.Unmarshal(msgBytes, contactDetails); err != nil {
-			return nil, nil, fmt.Errorf("Failed to unmarshal ContactDetails: %v", err)
+			return nil, nil, fmt.Errorf("failed to unmarshal ContactDetails: %w", err)
 		}
 
 		// Append the ContactDetails object to the result slice

@@ -229,6 +229,9 @@ func (cli *Client) sendToGroupWithSenderKey(
 		Any("fallback_recipients", fallbackRecipients).
 		Msg("Sending multi-recipient message with sender key")
 	resp, err := cli.UnauthedWS.SendRequest(ctx, http.MethodPut, path, ssCiphertext, header)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send multi-recipient message: %w", err)
+	}
 	switch resp.GetStatus() {
 	case 200:
 		var respData MultiRecipient200Response

@@ -203,10 +203,6 @@ func (s *SignalClient) wrapGroupInfo(ctx context.Context, groupInfo *signalmeow.
 	}, nil
 }
 
-func addMemberToMap(mc map[networkid.UserID]bridgev2.ChatMember, member bridgev2.ChatMember) {
-	mc[member.EventSender.Sender] = member
-}
-
 const currentPortalInfoVersion = 5
 
 func updatePortalSyncMeta(ctx context.Context, portal *bridgev2.Portal) bool {

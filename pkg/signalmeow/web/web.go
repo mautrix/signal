@@ -212,7 +212,7 @@ func DecodeHTTPResponseBody(ctx context.Context, out any, resp *http.Response) e
 			Str("body", string(body)).
 			Int("status_code", resp.StatusCode).
 			Msg("unexpected status code")
-		return fmt.Errorf("Unexpected status code: %d %s", resp.StatusCode, resp.Status)
+		return fmt.Errorf("unexpected status code: %d %s", resp.StatusCode, resp.Status)
 	}
 
 	decoder := json.NewDecoder(resp.Body)

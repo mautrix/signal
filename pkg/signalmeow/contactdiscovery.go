@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"net/url"
 	"path"
-	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -61,9 +60,8 @@ type ContactDiscoveryClient struct {
 	CDS *libsignalgo.SGXClientState
 	WS  *websocket.Conn
 
-	Token     []byte
-	Response  ContactDiscoveryResponse
-	stateLock sync.Mutex
+	Token    []byte
+	Response ContactDiscoveryResponse
 }
 
 type ContactDiscoveryResponse map[uint64]CDSResponseEntry
