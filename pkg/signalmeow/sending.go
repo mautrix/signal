@@ -977,6 +977,7 @@ func (cli *Client) sendContent(
 	path := fmt.Sprintf("/v1/messages/%s", recipient)
 
 	var response *signalpb.WebSocketResponseMessage
+	var challengeBeforeSend *ChallengeRequiredError
 	header := http.Header{}
 	header.Set("Content-Type", string(web.ContentTypeJSON))
 	if useUnidentifiedSender {
@@ -985,6 +986,7 @@ func (cli *Client) sendContent(
 		response, err = cli.UnauthedWS.SendRequest(ctx, http.MethodPut, path, jsonBytes, header)
 	} else {
 		log.Trace().Msg("Sending message over authed WS")
+		challengeBeforeSend = cli.PendingChallenge()
 		response, err = cli.AuthedWS.SendRequest(ctx, http.MethodPut, path, jsonBytes, header)
 	}
 	sentUnidentified = useUnidentifiedSender
@@ -1023,7 +1025,7 @@ func (cli *Client) sendContent(
 				return false, err
 			}
 		} else if *response.Status == 428 {
-			err = cli.handle428(ctx, response)
+			err = cli.handle428(ctx, response, &recipient)
 		}
 		if err != nil {
 			return false, err
@@ -1056,6 +1058,8 @@ func (cli *Client) sendContent(
 		return sentUnidentified, fmt.Errorf("%w (send returned %d)", ErrRateLimited, *response.Status)
 	} else if *response.Status != 200 {
 		return sentUnidentified, fmt.Errorf("unexpected status code while sending: %d", *response.Status)
+	} else if challengeBeforeSend != nil && challengeBeforeSend.recipient != nil && *challengeBeforeSend.recipient == recipient {
+		cli.clearPendingChallenge(ctx, challengeBeforeSend)
 	}
 
 	return sentUnidentified, nil
@@ -1149,6 +1153,8 @@ type ChallengeRequiredError struct {
 	Token      string        `json:"token"`
 	Options    []string      `json:"options"`
 	RetryAfter time.Duration `json:"-"`
+
+	recipient *libsignalgo.ServiceID
 }
 
 func (e *ChallengeRequiredError) Error() string {
@@ -1172,9 +1178,9 @@ var (
 	ErrNoPendingChallenge = errors.New("no pending challenge")
 )
 
-func (cli *Client) handle428(ctx context.Context, response *signalpb.WebSocketResponseMessage) error {
+func (cli *Client) handle428(ctx context.Context, response *signalpb.WebSocketResponseMessage, recipient *libsignalgo.ServiceID) error {
 	log := zerolog.Ctx(ctx)
-	var challenge ChallengeRequiredError
+	challenge := ChallengeRequiredError{recipient: recipient}
 	for _, header := range response.GetHeaders() {
 		key, value, _ := strings.Cut(header, ":")
 		if strings.EqualFold(key, "Retry-After") {
@@ -1206,6 +1212,13 @@ func (cli *Client) handle428(ctx context.Context, response *signalpb.WebSocketRe
 		}
 	}
 	return &challenge
+}
+
+func (cli *Client) clearPendingChallenge(ctx context.Context, challenge *ChallengeRequiredError) {
+	if cli.pendingChallenge.CompareAndSwap(challenge, nil) {
+		zerolog.Ctx(ctx).Info().Msg("Clearing pending captcha challenge after a successful unsealed send")
+		cli.handleEvent(&events.ChallengeChanged{})
+	}
 }
 
 func (cli *Client) SubmitCaptchaChallenge(ctx context.Context, captcha string) error {
