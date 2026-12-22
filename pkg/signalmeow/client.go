@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exsync"
 
@@ -52,7 +53,11 @@ type Client struct {
 	LastContactRequestTime time.Time
 	SyncContactsOnConnect  bool
 
-	encryptionLock sync.Mutex
+	encryptionLock   sync.Mutex
+	preKeyUploadLock sync.Mutex
+
+	retryErrorLock   sync.Mutex
+	retryErrorCounts map[uuid.UUID]*retryErrorCount
 
 	AuthedWS             *web.SignalWebsocket
 	UnauthedWS           *web.SignalWebsocket

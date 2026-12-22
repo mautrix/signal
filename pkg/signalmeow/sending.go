@@ -886,7 +886,7 @@ func getContentHint(rawContent *signalpb.Content) libsignalgo.UnidentifiedSender
 	switch rawContent.Content.(type) {
 	case *signalpb.Content_DataMessage, *signalpb.Content_EditMessage:
 		return libsignalgo.UnidentifiedSenderMessageContentHintResendable
-	case *signalpb.Content_TypingMessage, *signalpb.Content_ReceiptMessage:
+	case *signalpb.Content_TypingMessage, *signalpb.Content_ReceiptMessage, *signalpb.Content_DecryptionErrorMessage:
 		return libsignalgo.UnidentifiedSenderMessageContentHintImplicit
 	default:
 		return libsignalgo.UnidentifiedSenderMessageContentHintDefault

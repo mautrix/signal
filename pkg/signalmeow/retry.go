@@ -18,12 +18,14 @@ package signalmeow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"runtime/debug"
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exerrors"
 	"go.mau.fi/util/random"
@@ -39,7 +41,53 @@ type sendCacheKey struct {
 	timestamp uint64
 }
 
-const RetryRespondMaxAge = 30 * 24 * time.Hour
+type retryErrorCount struct {
+	count        int
+	lastReceived time.Time
+}
+
+const (
+	RetryRespondMaxAge           = 30 * 24 * time.Hour
+	retryReceiptMaxCount         = 10
+	retryReceiptMaxCountResetAge = 3 * time.Hour
+	retryErrorCountsCleanupLimit = 1024
+)
+
+func isRetriableDecryptionError(err error) bool {
+	return errors.Is(err, libsignalgo.ErrorCodeInvalidKeyIdentifier) ||
+		errors.Is(err, libsignalgo.ErrorCodeInvalidKey) ||
+		errors.Is(err, libsignalgo.ErrorCodeUntrustedIdentity) ||
+		errors.Is(err, libsignalgo.ErrorCodeSessionNotFound) ||
+		errors.Is(err, libsignalgo.ErrorCodeInvalidMessage) ||
+		errors.Is(err, libsignalgo.ErrorCodeInvalidSession) ||
+		errors.Is(err, libsignalgo.ErrorCodeInvalidSenderKeySession)
+}
+
+func (cli *Client) allowRetryReceipt(sender uuid.UUID) bool {
+	cli.retryErrorLock.Lock()
+	defer cli.retryErrorLock.Unlock()
+	now := time.Now()
+	if cli.retryErrorCounts == nil {
+		cli.retryErrorCounts = make(map[uuid.UUID]*retryErrorCount)
+	} else if len(cli.retryErrorCounts) > retryErrorCountsCleanupLimit {
+		for k, v := range cli.retryErrorCounts {
+			if now.Sub(v.lastReceived) > retryReceiptMaxCountResetAge {
+				delete(cli.retryErrorCounts, k)
+			}
+		}
+	}
+	entry, ok := cli.retryErrorCounts[sender]
+	if !ok {
+		entry = &retryErrorCount{}
+		cli.retryErrorCounts[sender] = entry
+	}
+	if entry.count > 0 && now.Sub(entry.lastReceived) > retryReceiptMaxCountResetAge {
+		entry.count = 0
+	}
+	entry.count++
+	entry.lastReceived = now
+	return entry.count <= retryReceiptMaxCount
+}
 
 func (cli *Client) sendRetryRequest(ctx context.Context, result DecryptionResult, originalTS uint64) error {
 	serviceID, err := result.SenderAddress.NameServiceID()

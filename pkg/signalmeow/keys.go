@@ -36,7 +36,11 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/web"
 )
 
-const PREKEY_BATCH_SIZE = 100
+const (
+	PREKEY_BATCH_SIZE = 100
+	preKeyStaleAge    = 90 * 24 * time.Hour
+	preKeyMinKeep     = 200
+)
 
 type GeneratedPreKeys struct {
 	PreKeys      []*libsignalgo.PreKeyRecord
@@ -44,146 +48,72 @@ type GeneratedPreKeys struct {
 	IdentityKey  []uint8
 }
 
-func (cli *Client) RegisterAllPreKeys(ctx context.Context, pks store.PreKeyStore) error {
-	var identityKeyPair *libsignalgo.IdentityKeyPair
-	var pni bool
-	if pks.GetServiceID().Type == libsignalgo.ServiceIDTypePNI {
-		pni = true
-		identityKeyPair = cli.Store.PNIIdentityKeyPair
-	} else {
-		identityKeyPair = cli.Store.ACIIdentityKeyPair
-	}
-
-	// Get all prekeys and kyber prekeys from the database
-	preKeys, err := pks.AllPreKeys(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to get all prekeys: %w", err)
-	}
-	kyberPreKeys, err := pks.AllNormalKyberPreKeys(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to get all kyber prekeys: %w", err)
-	}
-
-	if len(preKeys) > PREKEY_BATCH_SIZE {
-		preKeys = preKeys[len(preKeys)-PREKEY_BATCH_SIZE:]
-	}
-	if len(kyberPreKeys) > PREKEY_BATCH_SIZE {
-		kyberPreKeys = kyberPreKeys[len(kyberPreKeys)-PREKEY_BATCH_SIZE:]
-	}
-
-	// We need to have some keys to upload
-	if len(preKeys) == 0 && len(kyberPreKeys) == 0 {
-		return fmt.Errorf("no prekeys to upload")
-	}
-
-	identityKey, err := identityKeyPair.GetPublicKey().Serialize()
-	if err != nil {
-		return fmt.Errorf("failed to serialize identity key: %w", err)
-	}
-
-	generatedPreKeys := GeneratedPreKeys{
-		PreKeys:      preKeys,
-		KyberPreKeys: kyberPreKeys,
-		IdentityKey:  identityKey,
-	}
-	zerolog.Ctx(ctx).Debug().
-		Int("num_prekeys", len(preKeys)).
-		Int("num_kyber_prekeys", len(kyberPreKeys)).
-		Msg("Registering all prekeys")
-	err = cli.RegisterPreKeys(ctx, &generatedPreKeys, pni)
-	if err != nil {
-		return fmt.Errorf("failed to register prekeys: %w", err)
-	}
-
-	return err
-}
-
-func (cli *Client) GenerateAndSaveNextPreKeyBatch(ctx context.Context, pks store.PreKeyStore, serverCount int) (bool, error) {
+func (cli *Client) GenerateAndSaveNextPreKeyBatch(ctx context.Context, pks store.PreKeyStore, serverCount int) ([]*libsignalgo.PreKeyRecord, error) {
 	storeCount, nextPreKeyID, err := pks.GetNextPreKeyID(ctx)
 	if err != nil {
-		return false, fmt.Errorf("failed to get next prekey ID: %w", err)
+		return nil, fmt.Errorf("failed to get next prekey ID: %w", err)
 	}
 	if serverCount < PREKEY_BATCH_SIZE/2 {
-		if storeCount >= PREKEY_BATCH_SIZE {
-			zerolog.Ctx(ctx).Warn().
-				Int("server_count", serverCount).
-				Uint32("store_count", storeCount).
-				Msg("Store is full, but server is not, reuploading EC prekeys without generating more")
-		} else {
-			zerolog.Ctx(ctx).Info().
-				Int("server_count", serverCount).
-				Uint32("store_count", storeCount).
-				Msg("Generating and uploading EC prekeys")
-		}
-	} else if uint32(serverCount) > storeCount {
+		zerolog.Ctx(ctx).Info().
+			Int("server_count", serverCount).
+			Uint32("store_count", storeCount).
+			Msg("Generating and uploading EC prekeys")
+	} else if serverCount > PREKEY_BATCH_SIZE || uint32(serverCount) > storeCount {
 		zerolog.Ctx(ctx).Warn().
 			Int("server_count", serverCount).
 			Uint32("store_count", storeCount).
-			Msg("Server has more EC prekeys than store, reuploading")
+			Msg("Server has more EC prekeys than store, replacing with fresh batch")
 	} else {
 		zerolog.Ctx(ctx).Debug().
 			Int("server_count", serverCount).
 			Uint32("store_count", storeCount).
 			Msg("EC prekey count is good")
-		return false, nil
+		return nil, nil
 	}
-	if storeCount < PREKEY_BATCH_SIZE {
-		preKeys := GeneratePreKeys(nextPreKeyID, PREKEY_BATCH_SIZE-storeCount)
-		for _, preKey := range preKeys {
-			err = pks.StorePreKey(ctx, 0, preKey)
-			if err != nil {
-				return false, fmt.Errorf("failed to save prekey: %w", err)
-			}
-		}
+	preKeys := GeneratePreKeys(nextPreKeyID, PREKEY_BATCH_SIZE)
+	if err = pks.StorePreKeyBatch(ctx, preKeys, time.Now()); err != nil {
+		return nil, fmt.Errorf("failed to save prekey batch: %w", err)
 	}
-	return true, nil
+	return preKeys, nil
 }
 
-func (cli *Client) GenerateAndSaveNextKyberPreKeyBatch(ctx context.Context, pks store.PreKeyStore, serverCount int) (bool, error) {
+func (cli *Client) GenerateAndSaveNextKyberPreKeyBatch(ctx context.Context, pks store.PreKeyStore, serverCount int) ([]*libsignalgo.KyberPreKeyRecord, error) {
 	var identityKeyPair *libsignalgo.IdentityKeyPair
 	if pks.GetServiceID().Type == libsignalgo.ServiceIDTypePNI {
 		identityKeyPair = cli.Store.PNIIdentityKeyPair
 	} else {
 		identityKeyPair = cli.Store.ACIIdentityKeyPair
 	}
+	return cli.generateAndSaveNextKyberPreKeyBatch(ctx, pks, serverCount, identityKeyPair)
+}
+
+func (cli *Client) generateAndSaveNextKyberPreKeyBatch(ctx context.Context, pks store.PreKeyStore, serverCount int, identityKeyPair *libsignalgo.IdentityKeyPair) ([]*libsignalgo.KyberPreKeyRecord, error) {
 	storeCount, nextKyberPreKeyID, err := pks.GetNextKyberPreKeyID(ctx)
 	if err != nil {
-		return false, fmt.Errorf("failed to get next kyber prekey ID: %w", err)
+		return nil, fmt.Errorf("failed to get next kyber prekey ID: %w", err)
 	}
 	if serverCount < PREKEY_BATCH_SIZE/2 {
-		if storeCount >= PREKEY_BATCH_SIZE {
-			zerolog.Ctx(ctx).Warn().
-				Int("server_count", serverCount).
-				Uint32("store_count", storeCount).
-				Msg("Store is full, but server is not, reuploading kyber prekeys without generating more")
-		} else {
-			zerolog.Ctx(ctx).Info().
-				Int("server_count", serverCount).
-				Uint32("store_count", storeCount).
-				Msg("Generating and uploading kyber prekeys")
-		}
-	} else if uint32(serverCount) > storeCount {
+		zerolog.Ctx(ctx).Info().
+			Int("server_count", serverCount).
+			Uint32("store_count", storeCount).
+			Msg("Generating and uploading kyber prekeys")
+	} else if serverCount > PREKEY_BATCH_SIZE || uint32(serverCount) > storeCount {
 		zerolog.Ctx(ctx).Warn().
 			Int("server_count", serverCount).
 			Uint32("store_count", storeCount).
-			Msg("Server has more kyber prekeys than store, reuploading")
+			Msg("Server has more kyber prekeys than store, replacing with fresh batch")
 	} else {
 		zerolog.Ctx(ctx).Debug().
 			Int("server_count", serverCount).
 			Uint32("store_count", storeCount).
 			Msg("Kyber prekey count is good")
-		return false, nil
+		return nil, nil
 	}
-	if storeCount < PREKEY_BATCH_SIZE {
-		kyberPreKeys := GenerateKyberPreKeys(nextKyberPreKeyID, PREKEY_BATCH_SIZE-storeCount, identityKeyPair)
-		for _, kyberPreKey := range kyberPreKeys {
-			err = pks.StoreKyberPreKey(ctx, 0, kyberPreKey)
-			if err != nil {
-				return false, fmt.Errorf("failed to save kyber prekey: %w", err)
-			}
-		}
+	kyberPreKeys := GenerateKyberPreKeys(nextKyberPreKeyID, PREKEY_BATCH_SIZE, identityKeyPair)
+	if err = pks.StoreKyberPreKeyBatch(ctx, kyberPreKeys, time.Now()); err != nil {
+		return nil, fmt.Errorf("failed to save kyber prekey batch: %w", err)
 	}
-	return true, nil
+	return kyberPreKeys, nil
 }
 
 func GeneratePreKeys(startKeyID uint32, count uint32) []*libsignalgo.PreKeyRecord {
@@ -358,9 +288,13 @@ func (cli *Client) RegisterPreKeys(ctx context.Context, generatedPreKeys *Genera
 
 	identityKey := generatedPreKeys.IdentityKey
 	registerJSON := map[string]any{
-		"preKeys":     preKeysJson,
-		"pqPreKeys":   kyberPreKeysJson,
 		"identityKey": base64.StdEncoding.EncodeToString(identityKey),
+	}
+	if len(preKeysJson) > 0 {
+		registerJSON["preKeys"] = preKeysJson
+	}
+	if len(kyberPreKeysJson) > 0 {
+		registerJSON["pqPreKeys"] = kyberPreKeysJson
 	}
 
 	// Send request
@@ -572,31 +506,63 @@ func (cli *Client) GetMyKeyCounts(ctx context.Context, pni bool) (int, int, erro
 }
 
 func (cli *Client) CheckAndUploadNewPreKeys(ctx context.Context, pks store.PreKeyStore) error {
+	cli.preKeyUploadLock.Lock()
+	defer cli.preKeyUploadLock.Unlock()
 	log := zerolog.Ctx(ctx).With().Str("action", "check and upload new prekeys").Logger()
-	// Check if we need to upload prekeys
-	preKeyCount, kyberPreKeyCount, err := cli.GetMyKeyCounts(ctx, pks.GetServiceID().Type == libsignalgo.ServiceIDTypePNI)
+	pni := pks.GetServiceID().Type == libsignalgo.ServiceIDTypePNI
+	identityKeyPair := cli.Store.ACIIdentityKeyPair
+	if pni {
+		if pks != cli.Store.PNIPreKeyStore {
+			return nil
+		}
+		identityKeyPair = cli.Store.PNIIdentityKeyPair
+	}
+	preKeyCount, kyberPreKeyCount, err := cli.GetMyKeyCounts(ctx, pni)
 	if err != nil {
 		log.Err(err).Msg("Error getting prekey counts")
 		return err
 	}
-	doECUpload, err := cli.GenerateAndSaveNextPreKeyBatch(ctx, pks, preKeyCount)
+	preKeys, err := cli.GenerateAndSaveNextPreKeyBatch(ctx, pks, preKeyCount)
 	if err != nil {
 		log.Err(err).Msg("Error generating and saving next prekey batch")
 		return err
 	}
-	doKyberUpload, err := cli.GenerateAndSaveNextKyberPreKeyBatch(ctx, pks, kyberPreKeyCount)
+	kyberPreKeys, err := cli.generateAndSaveNextKyberPreKeyBatch(ctx, pks, kyberPreKeyCount, identityKeyPair)
 	if err != nil {
 		log.Err(err).Msg("Error generating and saving next kyber prekey batch")
 		return err
 	}
-	if !doECUpload && !doKyberUpload {
+	if len(preKeys) == 0 && len(kyberPreKeys) == 0 {
 		log.Debug().Msg("No new prekeys to upload")
 		return nil
 	}
-	err = cli.RegisterAllPreKeys(ctx, pks)
+	identityKey, err := identityKeyPair.GetPublicKey().Serialize()
+	if err != nil {
+		return fmt.Errorf("failed to serialize identity key: %w", err)
+	}
+	log.Debug().
+		Int("num_prekeys", len(preKeys)).
+		Int("num_kyber_prekeys", len(kyberPreKeys)).
+		Msg("Registering new prekeys")
+	err = cli.RegisterPreKeys(ctx, &GeneratedPreKeys{
+		PreKeys:      preKeys,
+		KyberPreKeys: kyberPreKeys,
+		IdentityKey:  identityKey,
+	}, pni)
 	if err != nil {
 		log.Err(err).Msg("Error registering prekey batches")
 		return err
+	}
+	cutoff := time.Now().Add(-preKeyStaleAge)
+	if len(preKeys) > 0 {
+		if err = pks.DeleteStalePreKeys(ctx, cutoff, preKeyMinKeep); err != nil {
+			log.Warn().Err(err).Msg("Error deleting stale EC prekeys")
+		}
+	}
+	if len(kyberPreKeys) > 0 {
+		if err = pks.DeleteStaleKyberPreKeys(ctx, cutoff, preKeyMinKeep); err != nil {
+			log.Warn().Err(err).Msg("Error deleting stale kyber prekeys")
+		}
 	}
 	return nil
 }
@@ -630,8 +596,14 @@ func (cli *Client) keyCheckLoop(ctx context.Context) {
 				windowSize = 25
 				continue
 			}
+			cli.preKeyUploadLock.Lock()
+			var pniStore store.PreKeyStore
 			if cli.Store.PNI != uuid.Nil {
-				err = cli.CheckAndUploadNewPreKeys(ctx, cli.Store.PNIPreKeyStore)
+				pniStore = cli.Store.PNIPreKeyStore
+			}
+			cli.preKeyUploadLock.Unlock()
+			if pniStore != nil {
+				err = cli.CheckAndUploadNewPreKeys(ctx, pniStore)
 				if err != nil {
 					if errors.Is(err, errPrekeyUpload422) {
 						log.Err(err).Msg("Got 422 error while uploading PNI prekeys, deleting session")
