@@ -222,6 +222,7 @@ func (cli *Client) prekeyDecrypt(
 		)
 	})
 	if err != nil {
+		cli.logPrekeyDecryptFailure(ctx, err, destination, preKeyMessage, pks)
 		return nil, fmt.Errorf("failed to decrypt prekey message: %w", err)
 	}
 	content, err := cli.parseDecryptedContent(ctx, plaintext, ciphertextHash)
@@ -233,6 +234,47 @@ func (cli *Client) prekeyDecrypt(
 		Content:        content,
 		CiphertextHash: &ciphertextHash,
 	}, nil
+}
+
+func (cli *Client) logPrekeyDecryptFailure(
+	ctx context.Context,
+	decryptErr error,
+	destination libsignalgo.ServiceID,
+	preKeyMessage *libsignalgo.PreKeyMessage,
+	pks store.PreKeyStore,
+) {
+	logEvt := zerolog.Ctx(ctx).Warn().AnErr("decrypt_error", decryptErr).Stringer("destination", destination)
+	localRegID := cli.Store.ACIRegistrationID
+	if destination.Type == libsignalgo.ServiceIDTypePNI {
+		localRegID = cli.Store.PNIRegistrationID
+	}
+	logEvt.Int("local_registration_id", localRegID)
+	if regID, err := preKeyMessage.GetRegistrationID(); err == nil {
+		logEvt.Uint32("message_registration_id", regID)
+	}
+	if preKeyID, err := preKeyMessage.GetPreKeyID(); err != nil {
+		logEvt.AnErr("pre_key_id_error", err)
+	} else if preKeyID == nil {
+		logEvt.Bool("has_pre_key_id", false)
+	} else if rec, err := pks.LoadPreKey(ctx, *preKeyID); err != nil {
+		logEvt.Uint32("pre_key_id", *preKeyID).AnErr("pre_key_load_error", err)
+	} else {
+		logEvt.Uint32("pre_key_id", *preKeyID).Bool("pre_key_in_store", rec != nil)
+	}
+	if signedPreKeyID, err := preKeyMessage.GetSignedPreKeyID(); err != nil {
+		logEvt.AnErr("signed_pre_key_id_error", err)
+	} else if rec, err := pks.LoadSignedPreKey(ctx, signedPreKeyID); err != nil {
+		logEvt.Uint32("signed_pre_key_id", signedPreKeyID).AnErr("signed_pre_key_load_error", err)
+	} else {
+		logEvt.Uint32("signed_pre_key_id", signedPreKeyID).Bool("signed_pre_key_in_store", rec != nil)
+	}
+	if count, next, err := pks.GetNextPreKeyID(ctx); err == nil {
+		logEvt.Uint32("pre_key_store_count", count).Uint32("pre_key_next_id", next)
+	}
+	if count, next, err := pks.GetNextKyberPreKeyID(ctx); err == nil {
+		logEvt.Uint32("kyber_store_count", count).Uint32("kyber_next_id", next)
+	}
+	logEvt.Msg("Prekey message decryption failed")
 }
 
 func (cli *Client) decryptCiphertextEnvelope(
