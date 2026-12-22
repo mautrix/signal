@@ -1,4 +1,4 @@
--- v0 -> v28 (compatible with v13+): Latest revision
+-- v0 -> v29 (compatible with v13+): Latest revision
 CREATE TABLE signalmeow_device (
     aci_uuid              TEXT PRIMARY KEY,
 
@@ -22,22 +22,24 @@ CREATE TABLE signalmeow_device (
 );
 
 CREATE TABLE signalmeow_pre_keys (
-    account_id TEXT    NOT NULL,
-    service_id TEXT    NOT NULL,
-    key_id     INTEGER NOT NULL,
-    is_signed  BOOLEAN NOT NULL,
-    key_pair   bytea   NOT NULL,
+    account_id      TEXT    NOT NULL,
+    service_id      TEXT    NOT NULL,
+    key_id          INTEGER NOT NULL,
+    is_signed       BOOLEAN NOT NULL,
+    key_pair        bytea   NOT NULL,
+    stale_timestamp BIGINT,
 
     PRIMARY KEY (account_id, service_id, key_id, is_signed),
     FOREIGN KEY (account_id) REFERENCES signalmeow_device (aci_uuid) ON DELETE CASCADE ON UPDATE CASCADE
 );
 
 CREATE TABLE signalmeow_kyber_pre_keys (
-    account_id     TEXT    NOT NULL,
-    service_id     TEXT    NOT NULL,
-    key_id         INTEGER NOT NULL,
-    key_pair       bytea   NOT NULL,
-    is_last_resort BOOLEAN NOT NULL,
+    account_id      TEXT    NOT NULL,
+    service_id      TEXT    NOT NULL,
+    key_id          INTEGER NOT NULL,
+    key_pair        bytea   NOT NULL,
+    is_last_resort  BOOLEAN NOT NULL,
+    stale_timestamp BIGINT,
 
     PRIMARY KEY (account_id, service_id, key_id),
     FOREIGN KEY (account_id) REFERENCES signalmeow_device (aci_uuid) ON DELETE CASCADE ON UPDATE CASCADE

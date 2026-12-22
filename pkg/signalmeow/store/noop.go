@@ -18,6 +18,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"go.mau.fi/mautrix-signal/pkg/libsignalgo"
 )
@@ -71,6 +72,22 @@ func (n *noopStore) StoreLastResortKyberPreKey(ctx context.Context, preKeyID uin
 	return n.Error
 }
 
+func (n *noopStore) StorePreKeyBatch(ctx context.Context, preKeys []*libsignalgo.PreKeyRecord, staleTime time.Time) error {
+	return n.Error
+}
+
+func (n *noopStore) StoreKyberPreKeyBatch(ctx context.Context, kyberPreKeys []*libsignalgo.KyberPreKeyRecord, staleTime time.Time) error {
+	return n.Error
+}
+
+func (n *noopStore) DeleteStalePreKeys(ctx context.Context, olderThan time.Time, minKeep int) error {
+	return n.Error
+}
+
+func (n *noopStore) DeleteStaleKyberPreKeys(ctx context.Context, olderThan time.Time, minKeep int) error {
+	return n.Error
+}
+
 func (n *noopStore) RemoveSignedPreKey(ctx context.Context, preKeyID uint32) error {
 	return n.Error
 }
@@ -89,14 +106,6 @@ func (n *noopStore) GetNextKyberPreKeyID(ctx context.Context) (count, max uint32
 
 func (n *noopStore) IsKyberPreKeyLastResort(ctx context.Context, preKeyID uint32) (bool, error) {
 	return false, n.Error
-}
-
-func (n *noopStore) AllPreKeys(ctx context.Context) ([]*libsignalgo.PreKeyRecord, error) {
-	return nil, n.Error
-}
-
-func (n *noopStore) AllNormalKyberPreKeys(ctx context.Context) ([]*libsignalgo.KyberPreKeyRecord, error) {
-	return nil, n.Error
 }
 
 func (n *noopStore) DeleteAllPreKeys(ctx context.Context) error {

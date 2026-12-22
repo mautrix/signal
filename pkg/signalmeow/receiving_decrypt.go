@@ -85,7 +85,7 @@ func (cli *Client) decryptEnvelope(
 			return DecryptionResult{
 				SenderAddress:  sender,
 				Err:            fmt.Errorf("failed to decrypt %s envelope: %w", bundleType, err),
-				Retriable:      true, // TODO should these ever be not retriable?
+				Retriable:      isRetriableDecryptionError(err),
 				Ciphertext:     envelope.Content,
 				CiphertextType: ciphertextType,
 			}
@@ -208,8 +208,14 @@ func (cli *Client) prekeyDecrypt(
 		return nil, fmt.Errorf("failed to get own/destination address: %w", err)
 	}
 
+	kyberTracker := &trackingKyberPreKeyStore{KyberPreKeyStore: pks}
+	var decryptFailed bool
 	plaintext, ciphertextHash, err := cli.bufferedDecryptTxn(ctx, encryptedContent, serverTimestamp, func(ctx context.Context) ([]byte, error) {
-		return libsignalgo.DecryptPreKey(
+		kyberTracker.loaded = false
+		kyberTracker.found = false
+		kyberTracker.loadErr = nil
+		decryptFailed = false
+		pt, decErr := libsignalgo.DecryptPreKey(
 			ctx,
 			preKeyMessage,
 			sender,
@@ -218,10 +224,17 @@ func (cli *Client) prekeyDecrypt(
 			is,
 			pks,
 			pks,
-			pks,
+			kyberTracker,
 		)
+		if decErr != nil {
+			decryptFailed = true
+		}
+		return pt, decErr
 	})
 	if err != nil {
+		if decryptFailed {
+			cli.logPrekeyDecryptFailure(ctx, err, destination, preKeyMessage, pks, kyberTracker)
+		}
 		return nil, fmt.Errorf("failed to decrypt prekey message: %w", err)
 	}
 	content, err := cli.parseDecryptedContent(ctx, plaintext, ciphertextHash)
@@ -233,6 +246,65 @@ func (cli *Client) prekeyDecrypt(
 		Content:        content,
 		CiphertextHash: &ciphertextHash,
 	}, nil
+}
+
+type trackingKyberPreKeyStore struct {
+	libsignalgo.KyberPreKeyStore
+	lastLoadedID uint32
+	loaded       bool
+	found        bool
+	loadErr      error
+}
+
+func (t *trackingKyberPreKeyStore) LoadKyberPreKey(ctx context.Context, id uint32) (*libsignalgo.KyberPreKeyRecord, error) {
+	t.lastLoadedID = id
+	t.loaded = true
+	rec, err := t.KyberPreKeyStore.LoadKyberPreKey(ctx, id)
+	t.found = rec != nil
+	t.loadErr = err
+	return rec, err
+}
+
+func (cli *Client) logPrekeyDecryptFailure(
+	ctx context.Context,
+	decryptErr error,
+	destination libsignalgo.ServiceID,
+	preKeyMessage *libsignalgo.PreKeyMessage,
+	pks store.PreKeyStore,
+	kyberTracker *trackingKyberPreKeyStore,
+) {
+	logEvt := zerolog.Ctx(ctx).Warn().AnErr("decrypt_error", decryptErr).Stringer("destination", destination)
+	if kyberTracker.loaded {
+		logEvt.Uint32("kyber_pre_key_id", kyberTracker.lastLoadedID)
+		if kyberTracker.loadErr != nil {
+			logEvt.AnErr("kyber_pre_key_load_error", kyberTracker.loadErr)
+		} else {
+			logEvt.Bool("kyber_pre_key_in_store", kyberTracker.found)
+		}
+	}
+	if preKeyID, err := preKeyMessage.GetPreKeyID(); err != nil {
+		logEvt.AnErr("pre_key_id_error", err)
+	} else if preKeyID == nil {
+		logEvt.Bool("has_pre_key_id", false)
+	} else if rec, err := pks.LoadPreKey(ctx, *preKeyID); err != nil {
+		logEvt.Uint32("pre_key_id", *preKeyID).AnErr("pre_key_load_error", err)
+	} else {
+		logEvt.Uint32("pre_key_id", *preKeyID).Bool("pre_key_in_store", rec != nil)
+	}
+	if signedPreKeyID, err := preKeyMessage.GetSignedPreKeyID(); err != nil {
+		logEvt.AnErr("signed_pre_key_id_error", err)
+	} else if rec, err := pks.LoadSignedPreKey(ctx, signedPreKeyID); err != nil {
+		logEvt.Uint32("signed_pre_key_id", signedPreKeyID).AnErr("signed_pre_key_load_error", err)
+	} else {
+		logEvt.Uint32("signed_pre_key_id", signedPreKeyID).Bool("signed_pre_key_in_store", rec != nil)
+	}
+	if count, next, err := pks.GetNextPreKeyID(ctx); err == nil {
+		logEvt.Uint32("pre_key_active_count", count).Uint32("pre_key_next_id", next)
+	}
+	if count, next, err := pks.GetNextKyberPreKeyID(ctx); err == nil {
+		logEvt.Uint32("kyber_active_count", count).Uint32("kyber_next_id", next)
+	}
+	logEvt.Msg("Prekey message decryption failed")
 }
 
 func (cli *Client) decryptCiphertextEnvelope(
@@ -422,7 +494,7 @@ func (cli *Client) decryptUnidentifiedSenderEnvelope(ctx context.Context, destin
 		return result, fmt.Errorf("unsupported sealed sender message type %d", messageType)
 	}
 	if err != nil {
-		result.Retriable = result.ContentHint == libsignalgo.UnidentifiedSenderMessageContentHintResendable
+		result.Retriable = isRetriableDecryptionError(err)
 		return result, err
 	}
 	resultPtr.GroupID = result.GroupID

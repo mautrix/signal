@@ -24,7 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -501,20 +500,28 @@ func (cli *Client) handleDecryptedResult(
 		// to prevent spamming errors for typing notifications and whatnot
 		if envelope.GetUrgent() &&
 			result.ContentHint != libsignalgo.UnidentifiedSenderMessageContentHintImplicit &&
-			!strings.Contains(result.Err.Error(), "message with old counter") {
+			!errors.Is(result.Err, libsignalgo.ErrorCodeDuplicatedMessage) {
 			handlerSuccess = cli.handleEvent(&events.DecryptionError{
 				Sender:    theirServiceID.UUID,
 				Err:       result.Err,
 				Timestamp: envelope.GetClientTimestamp(),
 			})
 		}
-		if result.Retriable {
-			go func() {
-				err := cli.sendRetryRequest(ctx, result, envelope.GetClientTimestamp())
-				if err != nil {
-					log.Err(err).Msg("Failed to send retry request in background")
-				}
-			}()
+		if result.Retriable &&
+			theirServiceID != cli.Store.ACIServiceID() &&
+			destinationServiceID == cli.Store.ACIServiceID() {
+			if cli.allowRetryReceipt(theirServiceID.UUID) {
+				go func() {
+					err := cli.sendRetryRequest(ctx, result, envelope.GetClientTimestamp())
+					if err != nil {
+						log.Err(err).Msg("Failed to send retry request in background")
+					}
+				}()
+			} else {
+				log.Debug().
+					Stringer("sender", theirServiceID).
+					Msg("Rate limit exceeded for sending retry receipts")
+			}
 		}
 		if !handlerSuccess {
 			return ErrHandlerFailed
@@ -963,7 +970,10 @@ func (cli *Client) handlePNIChangeNumber(ctx context.Context, msg *signalpb.Sync
 		}
 	}
 	oldPNI := cli.Store.PNI
+	cli.preKeyUploadLock.Lock()
 	err = cli.Store.UpdatePNI(ctx, pni, identityKeyPair, int(msg.GetRegistrationId()), msg.GetNewE164(), signedPreKey, lastResortKyberPreKey)
+	pniStore := cli.Store.PNIPreKeyStore
+	cli.preKeyUploadLock.Unlock()
 	if err != nil {
 		return true, fmt.Errorf("failed to save new PNI: %w", err)
 	}
@@ -973,7 +983,7 @@ func (cli *Client) handlePNIChangeNumber(ctx context.Context, msg *signalpb.Sync
 		Stringer("new_pni", pni).
 		Msg("Updated PNI after phone number change")
 	go func() {
-		err := cli.CheckAndUploadNewPreKeys(ctx, cli.Store.PNIPreKeyStore)
+		err := cli.CheckAndUploadNewPreKeys(ctx, pniStore)
 		if err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to upload prekeys for new PNI")
 		}
