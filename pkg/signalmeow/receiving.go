@@ -508,7 +508,6 @@ func (cli *Client) handleDecryptedResult(
 			})
 		}
 		if result.Retriable &&
-			theirServiceID != cli.Store.ACIServiceID() &&
 			destinationServiceID == cli.Store.ACIServiceID() {
 			if cli.allowRetryReceipt(theirServiceID.UUID) {
 				go func() {
