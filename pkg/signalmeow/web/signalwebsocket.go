@@ -58,7 +58,8 @@ type SignalWebsocket struct {
 	sendChannel   chan SignalWebsocketSendMessage
 	statusChannel chan SignalWebsocketConnectionStatus
 	closeLock     sync.RWMutex
-	closeEvt      *exsync.Event
+	closeChan     chan struct{}
+	closeOnce     sync.Once
 	closeCalled   atomic.Bool
 	cancel        atomic.Pointer[context.CancelFunc]
 	cancelConn    atomic.Pointer[context.CancelCauseFunc]
@@ -71,7 +72,7 @@ func NewSignalWebsocket(basicAuth *url.Userinfo) *SignalWebsocket {
 		basicAuth:     basicAuth,
 		sendChannel:   make(chan SignalWebsocketSendMessage),
 		statusChannel: make(chan SignalWebsocketConnectionStatus),
-		closeEvt:      exsync.NewEvent(),
+		closeChan:     make(chan struct{}),
 	}
 }
 
@@ -135,7 +136,7 @@ func (s *SignalWebsocket) Close() (err error) {
 	if cancelLoop := s.cancel.Swap(nil); cancelLoop != nil {
 		(*cancelLoop)()
 	}
-	<-s.closeEvt.GetChan()
+	<-s.closeChan
 	return err
 }
 
@@ -164,19 +165,20 @@ func (s *SignalWebsocket) pushOutgoing(ctx context.Context, send SignalWebsocket
 	s.closeLock.RLock()
 	defer s.closeLock.RUnlock()
 	if s.sendChannel == nil {
-		return errors.New("connection is not open")
+		return ErrWebsocketClosed
 	}
 	select {
 	case s.sendChannel <- send:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-s.closeEvt.GetChan():
-		return errors.New("connection closed before send could be queued")
+	case <-s.closeChan:
+		return fmt.Errorf("%w: connection closed before send could be queued", ErrWebsocketClosed)
 	}
 }
 
 var ErrForcedReconnect = errors.New("forced reconnect")
+var ErrWebsocketClosed = errors.New("websocket is closed")
 
 func (s *SignalWebsocket) ForceReconnect() {
 	if s == nil {
@@ -201,7 +203,7 @@ func (s *SignalWebsocket) connectLoop(
 
 	incomingRequestChan := make(chan *signalpb.WebSocketRequestMessage, 256)
 	defer func() {
-		s.closeEvt.Set()
+		s.closeOnce.Do(func() { close(s.closeChan) })
 		cancel()
 
 		s.closeLock.Lock()
@@ -633,7 +635,7 @@ func (s *SignalWebsocket) SendRequest(
 	headers http.Header,
 ) (*signalpb.WebSocketResponseMessage, error) {
 	if s == nil {
-		return nil, errors.New("websocket is nil")
+		return nil, fmt.Errorf("%w: websocket is nil", ErrWebsocketClosed)
 	}
 	headerArray := make([]string, len(headers))
 	var hasContentType bool
@@ -673,24 +675,28 @@ func (s *SignalWebsocket) sendRequestInternal(
 	if err != nil {
 		return nil, err
 	}
-	response := <-responseChannel
+	var response *signalpb.WebSocketResponseMessage
+	select {
+	case response = <-responseChannel:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 
 	isSelfDelete := request.GetVerb() == http.MethodDelete && strings.HasPrefix(request.GetPath(), "/v1/devices/")
 	if response == nil && !isSelfDelete {
-		// If out of retries, return error no matter what
-		if retryCount >= 3 {
-			// TODO: I think error isn't getting passed in this context (as it's not the one in writeLoop)
-			if ctx.Err() != nil {
-				return nil, fmt.Errorf("retried 3 times, giving up: %w", ctx.Err())
-			} else {
-				return nil, errors.New("retried 3 times, giving up")
-			}
-		}
 		if ctx.Err() != nil {
-			// if error contains "Took too long" don't retry
-			if strings.Contains(ctx.Err().Error(), "Took too long") {
-				return nil, ctx.Err()
-			}
+			return nil, ctx.Err()
+		}
+		if s.closeCalled.Load() {
+			return nil, ErrWebsocketClosed
+		}
+		select {
+		case <-s.closeChan:
+			return nil, ErrWebsocketClosed
+		default:
+		}
+		if retryCount >= 3 {
+			return nil, errors.New("retried 3 times, giving up")
 		}
 		zerolog.Ctx(ctx).Warn().Int("retry_count", retryCount).Msg("Received nil response, retrying recursively")
 		return s.sendRequestInternal(ctx, request, retryCount+1)

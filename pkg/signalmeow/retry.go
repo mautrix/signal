@@ -127,38 +127,18 @@ func (cli *Client) handleRetryRequest(
 		return fmt.Errorf("failed to get timestamp: %w", err)
 	}
 
-	cli.encryptionLock.Lock()
-	defer cli.encryptionLock.Unlock()
-	ctx = context.WithValue(ctx, contextKeyEncryptionLock, true)
-	var didArchiveSession bool
-	if ratchetKey, err := dem.GetRatchetKey(); err != nil {
-		return fmt.Errorf("failed to get ratchet key: %w", err)
-	} else if ratchetKey == nil {
-		// No need to archive session if no ratchet key is provided, it was probably a sender key decryption error
-	} else if session, err := cli.Store.ACISessionStore.LoadSession(ctx, result.SenderAddress); err != nil {
-		return fmt.Errorf("failed to load session for sender: %w", err)
-	} else if match, err := session.CurrentRatchetKeyMatches(ratchetKey); err != nil {
-		return fmt.Errorf("failed to check ratchet key match: %w", err)
-	} else if match {
-		err = session.ArchiveCurrentState()
-		if err != nil {
-			return fmt.Errorf("failed to archive current session state: %w", err)
-		}
-		err = cli.Store.ACISessionStore.StoreSession(ctx, result.SenderAddress, session)
-		if err != nil {
-			return fmt.Errorf("failed to store archived session: %w", err)
-		}
-		didArchiveSession = true
-	}
 	var skdmBytes []byte
 	groupID := types.BytesToGroupIdentifier(result.GroupID)
 	if groupID != "" {
+		unlockGroup := cli.groupSendLock.WithLock(groupID)
 		ski, err := cli.Store.SenderKeyStore.GetSenderKeyInfo(ctx, groupID)
 		if err != nil {
+			unlockGroup()
 			return fmt.Errorf("failed to get sender key info for group %s: %w", groupID, err)
 		}
 		myAddress, err := cli.Store.ACIServiceID().Address(uint(cli.Store.DeviceID))
 		if err != nil {
+			unlockGroup()
 			return fmt.Errorf("failed to get own address: %w", err)
 		}
 		if ski == nil {
@@ -170,10 +150,12 @@ func (cli *Client) handleRetryRequest(
 		} else if slices.Contains(ski.SharedWith[serviceID], int(deviceID)) {
 			skdm, err := libsignalgo.NewSenderKeyDistributionMessage(ctx, myAddress, ski.DistributionID, cli.Store.SenderKeyStore)
 			if err != nil {
+				unlockGroup()
 				return fmt.Errorf("failed to create sender key distribution message: %w", err)
 			}
 			skdmBytes, err = skdm.Serialize()
 			if err != nil {
+				unlockGroup()
 				return fmt.Errorf("failed to serialize sender key distribution message: %w", err)
 			}
 		} else {
@@ -185,6 +167,37 @@ func (cli *Client) handleRetryRequest(
 				Ints("shared_with", ski.SharedWith[serviceID]).
 				Msg("Sender key distribution list doesn't contain retry receipt sender")
 		}
+		unlockGroup()
+	}
+
+	var didArchiveSession bool
+	if ratchetKey, err := dem.GetRatchetKey(); err != nil {
+		return fmt.Errorf("failed to get ratchet key: %w", err)
+	} else if ratchetKey == nil {
+		// No need to archive session if no ratchet key is provided, it was probably a sender key decryption error
+	} else {
+		unlockSess := cli.sessionLock.WithLock(serviceID)
+		session, err := cli.Store.ACISessionStore.LoadSession(ctx, result.SenderAddress)
+		if err != nil {
+			unlockSess()
+			return fmt.Errorf("failed to load session for sender: %w", err)
+		} else if match, err := session.CurrentRatchetKeyMatches(ratchetKey); err != nil {
+			unlockSess()
+			return fmt.Errorf("failed to check ratchet key match: %w", err)
+		} else if match {
+			err = session.ArchiveCurrentState()
+			if err != nil {
+				unlockSess()
+				return fmt.Errorf("failed to archive current session state: %w", err)
+			}
+			err = cli.Store.ACISessionStore.StoreSession(ctx, result.SenderAddress, session)
+			if err != nil {
+				unlockSess()
+				return fmt.Errorf("failed to store archived session: %w", err)
+			}
+			didArchiveSession = true
+		}
+		unlockSess()
 	}
 	var retryContent *signalpb.Content
 	var cacheHit bool

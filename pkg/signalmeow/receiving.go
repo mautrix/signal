@@ -73,12 +73,13 @@ type SignalConnectionStatus struct {
 }
 
 func (cli *Client) StartWebsockets(ctx context.Context) (authChan, unauthChan chan web.SignalWebsocketConnectionStatus, err error) {
-	authChan, unauthChan, _, _, err = cli.startWebsocketsInternal(ctx)
+	authChan, unauthChan, _, _, err = cli.startWebsocketsInternal(ctx, true)
 	return
 }
 
 func (cli *Client) startWebsocketsInternal(
 	ctx context.Context,
+	flushReceiptsOnQueueEmpty bool,
 ) (
 	authChan, unauthChan chan web.SignalWebsocketConnectionStatus,
 	loopCtx context.Context, loopCancel context.CancelFunc,
@@ -89,6 +90,12 @@ func (cli *Client) startWebsocketsInternal(
 		return
 	}
 	loopCtx, loopCancel = context.WithCancel(ctx)
+	cli.flushReceiptsOnQueueEmpty = flushReceiptsOnQueueEmpty
+	cli.deliveryReceiptsReady.Clear()
+	select {
+	case <-cli.deliveryReceiptFlush:
+	default:
+	}
 	unauthChan, err = cli.connectUnauthedWS(loopCtx)
 	if err != nil {
 		loopCancel()
@@ -102,6 +109,8 @@ func (cli *Client) startWebsocketsInternal(
 	}
 	zerolog.Ctx(ctx).Info().Msg("Authed websocket connecting")
 	cli.loopCancel = loopCancel
+	cli.loopWg.Add(1)
+	go cli.deliveryReceiptLoop(loopCtx)
 	return
 }
 
@@ -110,7 +119,7 @@ func (cli *Client) StartReceiveLoops(ctx context.Context) (chan SignalConnection
 	cbc := make(chan time.Time, 1)
 	cli.writeCallbackCounter = cbc
 
-	authChan, unauthChan, loopCtx, loopCancel, err := cli.startWebsocketsInternal(log.WithContext(ctx))
+	authChan, unauthChan, loopCtx, loopCancel, err := cli.startWebsocketsInternal(log.WithContext(ctx), false)
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +189,7 @@ func (cli *Client) StartReceiveLoops(ctx context.Context) (chan SignalConnection
 					log.Info().Msg("Authed websocket clean shutdown")
 				}
 				if status.Event != web.SignalWebsocketConnectionEventConnected {
+					cli.deliveryReceiptsReady.Clear()
 					select {
 					case resetWriteCount <- struct{}{}:
 					default:
@@ -342,7 +352,17 @@ func (cli *Client) incomingRequestHandler(ctx context.Context, req *signalpb.Web
 		return cli.incomingAPIMessageHandler(ctx, req)
 	} else if *req.Verb == http.MethodPut && *req.Path == "/api/v1/queue/empty" {
 		log.Debug().Msg("Received queue empty notice")
-		cli.handleEvent(&events.QueueEmpty{})
+		if cli.flushReceiptsOnQueueEmpty {
+			done := func() { cli.handleEvent(&events.QueueEmpty{}) }
+			select {
+			case cli.deliveryReceiptFlush <- done:
+			default:
+				done()
+			}
+		} else {
+			cli.deliveryReceiptsReady.Set()
+			cli.handleEvent(&events.QueueEmpty{})
+		}
 	} else {
 		log.Warn().Any("req", req).Msg("Unknown websocket request message")
 	}
@@ -628,6 +648,7 @@ func (cli *Client) handleDecryptedResult(
 
 	var sendDeliveryReceipt bool
 	var deliveryReceiptTS uint64
+	var deliveryReceiptGroupID types.GroupIdentifier
 	switch content := rawContent.Content.(type) {
 	case *signalpb.Content_SyncMessage:
 		if theirServiceID == cli.Store.ACIServiceID() {
@@ -635,12 +656,12 @@ func (cli *Client) handleDecryptedResult(
 		}
 		return nil
 	case *signalpb.Content_DataMessage:
-		handlerSuccess, sendDeliveryReceipt = cli.incomingDataMessage(
+		handlerSuccess, sendDeliveryReceipt, deliveryReceiptGroupID = cli.incomingDataMessage(
 			ctx, content.DataMessage, theirServiceID.UUID, theirServiceID, envelope.GetServerTimestamp(), isBlocked, envelope,
 		)
 		deliveryReceiptTS = content.DataMessage.GetTimestamp()
 	case *signalpb.Content_EditMessage:
-		handlerSuccess, sendDeliveryReceipt = cli.incomingEditMessage(
+		handlerSuccess, sendDeliveryReceipt, deliveryReceiptGroupID = cli.incomingEditMessage(
 			ctx, content.EditMessage, theirServiceID.UUID, theirServiceID, envelope.GetServerTimestamp(), isBlocked,
 		)
 		deliveryReceiptTS = content.EditMessage.GetDataMessage().GetTimestamp()
@@ -696,11 +717,8 @@ func (cli *Client) handleDecryptedResult(
 		}
 	}
 
-	if sendDeliveryReceipt && handlerSuccess {
-		err = cli.sendDeliveryReceipts(ctx, []uint64{deliveryReceiptTS}, theirServiceID.UUID)
-		if err != nil {
-			log.Err(err).Msg("sendDeliveryReceipts error")
-		}
+	if sendDeliveryReceipt && handlerSuccess && !isBlocked && envelope.GetType() == signalpb.Envelope_UNIDENTIFIED_SENDER && theirServiceID != cli.Store.ACIServiceID() {
+		cli.queueDeliveryReceipt(theirServiceID.UUID, deliveryReceiptGroupID, deliveryReceiptTS)
 	}
 
 	return nil
@@ -1053,9 +1071,8 @@ func (cli *Client) incomingEditMessage(
 	chatRecipient libsignalgo.ServiceID,
 	serverTimestamp uint64,
 	isBlocked bool,
-) (handlerSuccess, sendDeliveryReceipt bool) {
+) (handlerSuccess, sendDeliveryReceipt bool, groupID types.GroupIdentifier) {
 	// If it's a group message, get the ID and invalidate cache if necessary
-	var groupID types.GroupIdentifier
 	var groupRevision uint32
 	if editMessage.GetDataMessage().GetGroupV2() != nil {
 		// Pull out the master key then store it ASAP - we should pass around GroupIdentifier
@@ -1064,7 +1081,7 @@ func (cli *Client) incomingEditMessage(
 			zerolog.Ctx(ctx).Warn().
 				Int("group_master_key_length", len(groupMasterKeyBytes)).
 				Msg("Unexpected group master key length")
-			return true, false
+			return true, false, ""
 		}
 		masterKey := masterKeyFromBytes(libsignalgo.GroupMasterKey(groupMasterKeyBytes))
 		var err error
@@ -1076,7 +1093,7 @@ func (cli *Client) incomingEditMessage(
 		groupRevision = editMessage.GetDataMessage().GetGroupV2().GetRevision()
 	} else if isBlocked {
 		zerolog.Ctx(ctx).Debug().Msg("Dropping direct message from blocked user")
-		return true, false
+		return true, false, ""
 	}
 	return cli.handleEvent(&events.ChatEvent{
 		Info: events.MessageInfo{
@@ -1086,7 +1103,7 @@ func (cli *Client) incomingEditMessage(
 			ServerTimestamp: serverTimestamp,
 		},
 		Event: editMessage,
-	}), true
+	}), true, groupID
 }
 
 func (cli *Client) incomingDataMessage(
@@ -1097,7 +1114,7 @@ func (cli *Client) incomingDataMessage(
 	serverTimestamp uint64,
 	isBlocked bool,
 	envelope *signalpb.Envelope,
-) (handlerSuccess, sendDeliveryReceipt bool) {
+) (handlerSuccess, sendDeliveryReceipt bool, groupID types.GroupIdentifier) {
 	// If there's a profile key, save it
 	if len(dataMessage.ProfileKey) == libsignalgo.ProfileKeyLength {
 		profileKey := libsignalgo.ProfileKey(dataMessage.ProfileKey)
@@ -1113,7 +1130,6 @@ func (cli *Client) incomingDataMessage(
 	}
 
 	// If it's a group message, get the ID and invalidate cache if necessary
-	var groupID types.GroupIdentifier
 	var groupRevision uint32
 	if dataMessage.GetGroupV2() != nil {
 		// Pull out the master key then store it ASAP - we should pass around GroupIdentifier
@@ -1122,7 +1138,7 @@ func (cli *Client) incomingDataMessage(
 			zerolog.Ctx(ctx).Warn().
 				Int("group_master_key_length", len(groupMasterKeyBytes)).
 				Msg("Unexpected group master key length")
-			return true, false
+			return true, false, ""
 		}
 		masterKey := masterKeyFromBytes(libsignalgo.GroupMasterKey(groupMasterKeyBytes))
 		var err error
@@ -1134,7 +1150,7 @@ func (cli *Client) incomingDataMessage(
 		groupRevision = dataMessage.GetGroupV2().GetRevision()
 	} else if isBlocked {
 		zerolog.Ctx(ctx).Debug().Msg("Dropping direct message from blocked user")
-		return true, false
+		return true, false, ""
 	}
 
 	evtInfo := events.MessageInfo{
@@ -1157,20 +1173,146 @@ func (cli *Client) incomingDataMessage(
 			Info:      evtInfo,
 			Timestamp: dataMessage.GetTimestamp(),
 			IsRinging: isRinging,
-		}), true
+		}), true, groupID
 	} else {
 		return cli.handleEvent(&events.ChatEvent{
 			Info:  evtInfo,
 			Event: dataMessage,
-		}), true
+		}), true, groupID
 	}
 }
 
-func (cli *Client) sendDeliveryReceipts(ctx context.Context, deliveredTimestamps []uint64, senderUUID uuid.UUID) error {
+func (cli *Client) queueDeliveryReceipt(senderUUID uuid.UUID, groupID types.GroupIdentifier, timestamp uint64) {
+	if timestamp == 0 {
+		return
+	}
+	key := deliveryReceiptKey{sender: senderUUID, groupID: groupID}
+	cli.deliveryReceiptLock.Lock()
+	if cli.deliveryReceiptPending >= deliveryReceiptMaxPending {
+		cli.deliveryReceiptLock.Unlock()
+		return
+	}
+	cli.deliveryReceiptQueue[key] = append(cli.deliveryReceiptQueue[key], timestamp)
+	cli.deliveryReceiptPending++
+	cli.deliveryReceiptLock.Unlock()
+	select {
+	case cli.deliveryReceiptWake <- struct{}{}:
+	default:
+	}
+}
+
+func (cli *Client) popDeliveryReceipts() map[deliveryReceiptKey][]uint64 {
+	cli.deliveryReceiptLock.Lock()
+	defer cli.deliveryReceiptLock.Unlock()
+	if len(cli.deliveryReceiptQueue) == 0 {
+		return nil
+	}
+	batch := cli.deliveryReceiptQueue
+	cli.deliveryReceiptQueue = make(map[deliveryReceiptKey][]uint64)
+	cli.deliveryReceiptPending = 0
+	return batch
+}
+
+func (cli *Client) hasDeliveryReceipts() (hasAny, hasFull bool) {
+	cli.deliveryReceiptLock.Lock()
+	defer cli.deliveryReceiptLock.Unlock()
+	for _, ts := range cli.deliveryReceiptQueue {
+		if len(ts) > 0 {
+			hasAny = true
+			if len(ts) >= deliveryReceiptBatchMaxSize {
+				return true, true
+			}
+		}
+	}
+	return hasAny, false
+}
+
+func (cli *Client) deliveryReceiptLoop(ctx context.Context) {
+	defer cli.loopWg.Done()
+	for {
+		if cli.flushReceiptsOnQueueEmpty {
+			select {
+			case <-ctx.Done():
+				return
+			case onDone := <-cli.deliveryReceiptFlush:
+				cli.flushDeliveryReceipts(ctx)
+				if ctx.Err() == nil && onDone != nil {
+					onDone()
+				}
+			}
+			continue
+		}
+		if err := cli.deliveryReceiptsReady.Wait(ctx); err != nil {
+			return
+		}
+		hasAny, hasFull := cli.hasDeliveryReceipts()
+		if !hasAny {
+			select {
+			case <-ctx.Done():
+				return
+			case <-cli.deliveryReceiptWake:
+			}
+			hasAny, hasFull = cli.hasDeliveryReceipts()
+			if !hasAny {
+				continue
+			}
+		}
+		if !hasFull {
+			timer := time.NewTimer(deliveryReceiptBatchWait)
+		waitBatch:
+			for {
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+					break waitBatch
+				case <-cli.deliveryReceiptWake:
+					if _, full := cli.hasDeliveryReceipts(); full {
+						timer.Stop()
+						break waitBatch
+					}
+				}
+			}
+		}
+		if !cli.deliveryReceiptsReady.IsSet() {
+			continue
+		}
+		cli.flushDeliveryReceipts(ctx)
+	}
+}
+
+func (cli *Client) flushDeliveryReceipts(ctx context.Context) {
+	batch := cli.popDeliveryReceipts()
+	for key, timestamps := range batch {
+		for len(timestamps) > 0 {
+			if ctx.Err() != nil {
+				return
+			}
+			n := min(len(timestamps), deliveryReceiptBatchMaxSize)
+			err := cli.sendDeliveryReceipts(ctx, timestamps[:n], key.sender, key.groupID)
+			if err != nil {
+				zerolog.Ctx(ctx).Err(err).Stringer("sender", key.sender).Msg("sendDeliveryReceipts error")
+				if errors.Is(err, web.ErrWebsocketClosed) || errors.Is(err, context.Canceled) {
+					return
+				}
+			}
+			timestamps = timestamps[n:]
+		}
+	}
+}
+
+func (cli *Client) sendDeliveryReceipts(ctx context.Context, deliveredTimestamps []uint64, senderUUID uuid.UUID, groupID types.GroupIdentifier) error {
 	// Send delivery receipts
 	if len(deliveredTimestamps) > 0 {
+		var gidPtr *libsignalgo.GroupIdentifier
+		if groupID != "" {
+			if gidBytes, err := groupID.Bytes(); err == nil {
+				gidPtr = &gidBytes
+			}
+		}
 		receipt := DeliveredReceiptMessageForTimestamps(deliveredTimestamps)
-		result := cli.SendMessage(ctx, libsignalgo.NewACIServiceID(senderUUID), receipt)
+		result := cli.sendMessageWithGroup(ctx, libsignalgo.NewACIServiceID(senderUUID), receipt, gidPtr)
 		if !result.WasSuccessful {
 			return fmt.Errorf("failed to send delivery receipts: %v", result)
 		}

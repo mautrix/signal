@@ -44,6 +44,21 @@ func (sec *SendEndorsementCache) GetTokenWith(altToken libsignalgo.GroupSendEndo
 	return altToken.ToFullToken(sec.SecretParams, sec.Expiration)
 }
 
+func (sec *SendEndorsementCache) GetMemberToken(recipient libsignalgo.ServiceID) *libsignalgo.GroupSendFullToken {
+	if sec == nil || sec.SecretParams == nil {
+		return nil
+	}
+	endorsement, ok := sec.MemberEndorsements[recipient]
+	if !ok {
+		return nil
+	}
+	token, err := sec.GetTokenWith(endorsement)
+	if err != nil {
+		return nil
+	}
+	return &token
+}
+
 type cachedGroup struct {
 	*Group
 	*SendEndorsementCache

@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exsync"
 
@@ -35,6 +36,17 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/store"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/types"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/web"
+)
+
+type deliveryReceiptKey struct {
+	sender  uuid.UUID
+	groupID types.GroupIdentifier
+}
+
+const (
+	deliveryReceiptBatchWait    = 500 * time.Millisecond
+	deliveryReceiptBatchMaxSize = 100
+	deliveryReceiptMaxPending   = 2000
 )
 
 type Client struct {
@@ -52,7 +64,16 @@ type Client struct {
 	LastContactRequestTime time.Time
 	SyncContactsOnConnect  bool
 
-	encryptionLock sync.Mutex
+	sessionLock   *exsync.KeyedMutex[libsignalgo.ServiceID]
+	groupSendLock *exsync.KeyedMutex[types.GroupIdentifier]
+
+	deliveryReceiptLock       sync.Mutex
+	deliveryReceiptQueue      map[deliveryReceiptKey][]uint64
+	deliveryReceiptPending    int
+	deliveryReceiptWake       chan struct{}
+	deliveryReceiptFlush      chan func()
+	deliveryReceiptsReady     *exsync.Event
+	flushReceiptsOnQueueEmpty bool
 
 	AuthedWS             *web.SignalWebsocket
 	UnauthedWS           *web.SignalWebsocket
@@ -99,7 +120,13 @@ func NewClient(device *store.Device, log zerolog.Logger, evtHandler func(events.
 			lastFetched: make(map[string]time.Time),
 			generation:  make(map[string]uint64),
 		},
-		sendCache: exsync.NewRingBuffer[sendCacheKey, *signalpb.Content](InMemorySendCacheSize),
+		sendCache:             exsync.NewRingBuffer[sendCacheKey, *signalpb.Content](InMemorySendCacheSize),
+		sessionLock:           exsync.NewKeyedMutex[libsignalgo.ServiceID](),
+		groupSendLock:         exsync.NewKeyedMutex[types.GroupIdentifier](),
+		deliveryReceiptQueue:  make(map[deliveryReceiptKey][]uint64),
+		deliveryReceiptWake:   make(chan struct{}, 1),
+		deliveryReceiptFlush:  make(chan func(), 1),
+		deliveryReceiptsReady: exsync.NewEvent(),
 	}
 	device.SetIdentityChangeCallback(func(id libsignalgo.ServiceID) {
 		c.handleEvent(&events.IdentityChange{ServiceID: id})
@@ -116,6 +143,17 @@ func (cli *Client) IsConnected() bool {
 		return false
 	}
 	return cli.AuthedWS.IsConnected() && cli.UnauthedWS.IsConnected()
+}
+
+func (cli *Client) groupSendTokenFor(groupID *libsignalgo.GroupIdentifier, recipient libsignalgo.ServiceID) *libsignalgo.GroupSendFullToken {
+	if groupID == nil {
+		return nil
+	}
+	_, sec, ok := cli.GroupCache.Get(types.BytesToGroupIdentifier(groupID))
+	if !ok {
+		return nil
+	}
+	return sec.GetMemberToken(recipient)
 }
 
 func (cli *Client) connectAuthedWS(ctx context.Context, requestHandler web.RequestHandlerFunc) (chan web.SignalWebsocketConnectionStatus, error) {
