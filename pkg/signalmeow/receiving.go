@@ -1190,6 +1190,7 @@ func (cli *Client) queueDeliveryReceipt(senderUUID uuid.UUID, groupID types.Grou
 	cli.deliveryReceiptLock.Lock()
 	if cli.deliveryReceiptPending >= deliveryReceiptMaxPending {
 		cli.deliveryReceiptLock.Unlock()
+		cli.Log.Warn().Int("pending", deliveryReceiptMaxPending).Stringer("sender", senderUUID).Msg("Delivery receipt queue full, dropping receipt")
 		return
 	}
 	cli.deliveryReceiptQueue[key] = append(cli.deliveryReceiptQueue[key], timestamp)

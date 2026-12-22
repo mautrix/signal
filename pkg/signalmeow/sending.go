@@ -1004,6 +1004,7 @@ func (cli *Client) sendContent(
 			return false, fmt.Errorf("won't send sender key distribution message without sealed sender")
 		}
 		if isDeliveryReceipt {
+			log.Debug().Msg("Skipping delivery receipt without sealed sender access")
 			return false, nil
 		}
 	}
@@ -1110,6 +1111,7 @@ func (cli *Client) sendContent(
 			return sentUnidentified, fmt.Errorf("unauthorized to send sender key distribution message via sealed sender")
 		}
 		if isDeliveryReceipt {
+			log.Debug().Msg("Skipping delivery receipt after sealed sender 401")
 			return sentUnidentified, nil
 		}
 		log.Debug().Msg("Retrying send without sealed sender")
