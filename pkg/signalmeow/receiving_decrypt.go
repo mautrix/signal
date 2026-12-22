@@ -207,7 +207,12 @@ func (cli *Client) prekeyDecrypt(
 	if err != nil {
 		return nil, fmt.Errorf("failed to get own/destination address: %w", err)
 	}
+	senderServiceID, err := sender.NameServiceID()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get sender service ID: %w", err)
+	}
 
+	unlock := cli.sessionLock.WithLock(senderServiceID)
 	plaintext, ciphertextHash, err := cli.bufferedDecryptTxn(ctx, encryptedContent, serverTimestamp, func(ctx context.Context) ([]byte, error) {
 		return libsignalgo.DecryptPreKey(
 			ctx,
@@ -221,6 +226,7 @@ func (cli *Client) prekeyDecrypt(
 			pks,
 		)
 	})
+	unlock()
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt prekey message: %w", err)
 	}
@@ -260,6 +266,11 @@ func (cli *Client) decryptCiphertextEnvelope(
 	if err != nil {
 		return nil, fmt.Errorf("failed to get own address: %w", err)
 	}
+	senderServiceID, err := senderAddress.NameServiceID()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get sender service ID: %w", err)
+	}
+	unlock := cli.sessionLock.WithLock(senderServiceID)
 	plaintext, ciphertextHash, err := cli.bufferedDecryptTxn(ctx, ciphertext, serverTimestamp, func(ctx context.Context) ([]byte, error) {
 		return libsignalgo.Decrypt(
 			ctx,
@@ -270,6 +281,7 @@ func (cli *Client) decryptCiphertextEnvelope(
 			identityStore,
 		)
 	})
+	unlock()
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt ciphertext message: %w", err)
 	}

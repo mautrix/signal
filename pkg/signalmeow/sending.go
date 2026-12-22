@@ -158,20 +158,29 @@ func (cli *Client) buildMessagesToSend(
 	ctmOverride *libsignalgo.CiphertextMessage,
 	forceResync bool,
 ) ([]MyMessage, error) {
-	if ctx.Value(contextKeyEncryptionLock) != true {
-		cli.encryptionLock.Lock()
-		defer cli.encryptionLock.Unlock()
-	}
-
-	sessions, err := cli.Store.ACISessionStore.AllSessionsForServiceID(ctx, recipient)
-	if err == nil && (len(sessions) == 0 || forceResync) {
-		// No sessions, make one with prekey
-		err = cli.FetchAndProcessPreKey(ctx, recipient, -1)
+	includeE164 := groupID == nil && cli.Store.AccountRecord.GetPhoneNumberSharingMode() == signalpb.AccountRecord_EVERYBODY
+	var cert *libsignalgo.SenderCertificate
+	if unauthenticated {
+		var err error
+		cert, err = cli.senderCertificate(ctx, includeE164)
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	unlock := cli.sessionLock.WithLock(recipient)
+	sessions, err := cli.Store.ACISessionStore.AllSessionsForServiceID(ctx, recipient)
+	if err == nil && (len(sessions) == 0 || forceResync) {
+		// No sessions, make one with prekey
+		unlock()
+		err = cli.fetchAndProcessPreKey(ctx, recipient, -1, groupID)
+		if err != nil {
+			return nil, err
+		}
+		unlock = cli.sessionLock.WithLock(recipient)
 		sessions, err = cli.Store.ACISessionStore.AllSessionsForServiceID(ctx, recipient)
 	}
+	defer unlock()
 	if err != nil {
 		return nil, err
 	} else if len(sessions) == 0 {
@@ -201,9 +210,8 @@ func (cli *Client) buildMessagesToSend(
 			return nil, err
 		}
 
-		includeE164 := groupID == nil && cli.Store.AccountRecord.GetPhoneNumberSharingMode() == signalpb.AccountRecord_EVERYBODY
 		envelopeType, encryptedPayload, err := cli.buildMessageToSend(
-			ctx, tuple.Address, localAddress, paddedMessage, getContentHint(content), ctmOverride, groupID, includeE164, unauthenticated,
+			ctx, tuple.Address, localAddress, paddedMessage, getContentHint(content), ctmOverride, groupID, cert, unauthenticated,
 		)
 		if err != nil {
 			return nil, err
@@ -245,7 +253,8 @@ func (cli *Client) buildMessageToSend(
 	contentHint libsignalgo.UnidentifiedSenderMessageContentHint,
 	ciphertextMessage *libsignalgo.CiphertextMessage,
 	groupID *libsignalgo.GroupIdentifier,
-	includeE164, sealedSender bool,
+	cert *libsignalgo.SenderCertificate,
+	sealedSender bool,
 ) (envelopeType signalpb.Envelope_Type, encryptedPayload []byte, err error) {
 	if ciphertextMessage == nil {
 		ciphertextMessage, err = libsignalgo.Encrypt(
@@ -265,10 +274,6 @@ func (cli *Client) buildMessageToSend(
 	if !sealedSender {
 		encryptedPayload, err = ciphertextMessage.Serialize()
 		return
-	}
-	cert, err := cli.senderCertificate(ctx, includeE164)
-	if err != nil {
-		return 0, nil, err
 	}
 	usmc, err := libsignalgo.NewUnidentifiedSenderMessageContent(ciphertextMessage, cert, contentHint, groupID)
 	if err != nil {
@@ -645,7 +650,21 @@ func (cli *Client) sendToGroup(
 		// Never send typing messages via fallback path
 		return result, nil
 	}
-	for _, recipient := range recipients {
+	var abortedErr error
+	for i, recipient := range recipients {
+		if ctx.Err() != nil {
+			abortedErr = ctx.Err()
+			for _, rem := range recipients[i:] {
+				if rem.Type == libsignalgo.ServiceIDTypeACI && rem.UUID == cli.Store.ACI {
+					continue
+				}
+				result.FailedToSendTo = append(result.FailedToSendTo, FailedSendResult{
+					Recipient: rem,
+					Error:     abortedErr,
+				})
+			}
+			break
+		}
 		if recipient.Type == libsignalgo.ServiceIDTypeACI && recipient.UUID == cli.Store.ACI {
 			// Don't send normal DataMessages to ourselves
 			continue
@@ -654,6 +673,19 @@ func (cli *Client) sendToGroup(
 		ctx := log.WithContext(ctx)
 		sentUnidentified, err := cli.sendContent(ctx, recipient, messageTimestamp, content, 0, true, groupID, nil)
 		if err != nil {
+			if errors.Is(err, web.ErrWebsocketClosed) || ctx.Err() != nil {
+				abortedErr = err
+				for _, rem := range recipients[i:] {
+					if rem.Type == libsignalgo.ServiceIDTypeACI && rem.UUID == cli.Store.ACI {
+						continue
+					}
+					result.FailedToSendTo = append(result.FailedToSendTo, FailedSendResult{
+						Recipient: rem,
+						Error:     abortedErr,
+					})
+				}
+				break
+			}
 			result.FailedToSendTo = append(result.FailedToSendTo, FailedSendResult{
 				Recipient: recipient,
 				Error:     err,
@@ -666,6 +698,12 @@ func (cli *Client) sendToGroup(
 			})
 			log.Trace().Msg("Successfully sent to user")
 		}
+	}
+	if abortedErr != nil {
+		if len(result.SuccessfullySentTo) == 0 {
+			return nil, abortedErr
+		}
+		return result, nil
 	}
 
 	cli.sendGroupSyncCopy(ctx, content, messageTimestamp, result, groupID)
@@ -726,6 +764,10 @@ func (cli *Client) sendSyncCopy(ctx context.Context, rawContent *signalpb.Conten
 }
 
 func (cli *Client) SendMessage(ctx context.Context, recipientID libsignalgo.ServiceID, content *signalpb.Content) SendMessageResult {
+	return cli.sendMessageWithGroup(ctx, recipientID, content, nil)
+}
+
+func (cli *Client) sendMessageWithGroup(ctx context.Context, recipientID libsignalgo.ServiceID, content *signalpb.Content, groupID *libsignalgo.GroupIdentifier) SendMessageResult {
 	// Assemble the content to send
 	var messageTimestamp uint64
 	switch realContent := content.Content.(type) {
@@ -820,7 +862,7 @@ func (cli *Client) SendMessage(ctx context.Context, recipientID libsignalgo.Serv
 
 	cli.addSendCache(recipientID, "", messageTimestamp, content)
 	// Send to the recipient
-	sentUnidentified, err := cli.sendContent(ctx, recipientID, messageTimestamp, content, 0, true, nil, nil)
+	sentUnidentified, err := cli.sendContent(ctx, recipientID, messageTimestamp, content, 0, true, groupID, nil)
 	if err != nil {
 		return SendMessageResult{
 			WasSuccessful: false,
@@ -936,21 +978,35 @@ func (cli *Client) sendContent(
 		// Can't use unidentified sender for PNIs because only ACIs have profile keys
 		useUnidentifiedSender = false
 	}
+
+	isDeliveryReceipt := content.GetReceiptMessage() != nil && content.GetReceiptMessage().GetType() == signalpb.ReceiptMessage_DELIVERY
 	var accessKey *libsignalgo.AccessKey
+	var groupSendToken *libsignalgo.GroupSendFullToken
 	if useUnidentifiedSender {
-		profileKey, err := cli.ProfileKeyForSignalID(ctx, recipient.UUID)
-		if err != nil {
-			return false, fmt.Errorf("failed to get profile key: %w", err)
-		} else if profileKey == nil {
+		groupSendToken = cli.groupSendTokenFor(groupID, recipient)
+		if groupSendToken == nil {
+			profileKey, err := cli.ProfileKeyForSignalID(ctx, recipient.UUID)
+			if err != nil {
+				return false, fmt.Errorf("failed to get profile key: %w", err)
+			} else if profileKey != nil {
+				if accessKey, err = profileKey.DeriveAccessKey(); err != nil {
+					log.Err(err).Msg("Error deriving access key")
+				}
+			}
+		}
+		if groupSendToken == nil && accessKey == nil {
 			log.Warn().Msg("Profile key not found")
-			useUnidentifiedSender = false
-		} else if accessKey, err = profileKey.DeriveAccessKey(); err != nil {
-			log.Err(err).Msg("Error deriving access key")
 			useUnidentifiedSender = false
 		}
 	}
-	if !useUnidentifiedSender && content.SenderKeyDistributionMessage != nil {
-		return false, fmt.Errorf("won't send sender key distribution message without sealed sender")
+	if !useUnidentifiedSender {
+		if content.SenderKeyDistributionMessage != nil {
+			return false, fmt.Errorf("won't send sender key distribution message without sealed sender")
+		}
+		if isDeliveryReceipt {
+			log.Debug().Msg("Skipping delivery receipt without sealed sender access")
+			return false, nil
+		}
 	}
 
 	var messages []MyMessage
@@ -982,8 +1038,22 @@ func (cli *Client) sendContent(
 	header.Set("Content-Type", string(web.ContentTypeJSON))
 	if useUnidentifiedSender {
 		log.Trace().Msg("Sending message over unidentified WS")
-		header.Set("Unidentified-Access-Key", accessKey.String())
-		response, err = cli.UnauthedWS.SendRequest(ctx, http.MethodPut, path, jsonBytes, header)
+		if groupSendToken != nil {
+			header.Set("Group-Send-Token", groupSendToken.String())
+			response, err = cli.UnauthedWS.SendRequest(ctx, http.MethodPut, path, jsonBytes, header)
+			if err == nil && response.GetStatus() == 401 {
+				if profileKey, pkErr := cli.ProfileKeyForSignalID(ctx, recipient.UUID); pkErr == nil && profileKey != nil {
+					if ak, akErr := profileKey.DeriveAccessKey(); akErr == nil {
+						header.Del("Group-Send-Token")
+						header.Set("Unidentified-Access-Key", ak.String())
+						response, err = cli.UnauthedWS.SendRequest(ctx, http.MethodPut, path, jsonBytes, header)
+					}
+				}
+			}
+		} else {
+			header.Set("Unidentified-Access-Key", accessKey.String())
+			response, err = cli.UnauthedWS.SendRequest(ctx, http.MethodPut, path, jsonBytes, header)
+		}
 	} else {
 		log.Trace().Msg("Sending message over authed WS")
 		challengeBeforeSend = cli.PendingChallenge()
@@ -1017,7 +1087,7 @@ func (cli *Client) sendContent(
 
 	if needToRetry {
 		if *response.Status == 409 || *response.Status == 410 {
-			err = cli.handleSingleRecipient409410Response(ctx, recipient, response)
+			err = cli.handleSingleRecipient409410Response(ctx, recipient, response, groupID)
 			if content.SenderKeyDistributionMessage != nil {
 				if err == nil {
 					err = ErrDevicesChanged
@@ -1040,6 +1110,10 @@ func (cli *Client) sendContent(
 		if content.SenderKeyDistributionMessage != nil {
 			return sentUnidentified, fmt.Errorf("unauthorized to send sender key distribution message via sealed sender")
 		}
+		if isDeliveryReceipt {
+			log.Debug().Msg("Skipping delivery receipt after sealed sender 401")
+			return sentUnidentified, nil
+		}
 		log.Debug().Msg("Retrying send without sealed sender")
 		// Try to send again (**RECURSIVELY**)
 		sentUnidentified, err = cli.sendContent(ctx, recipient, messageTimestamp, content, retryCount+1, false, groupID, ctmOverride)
@@ -1048,7 +1122,9 @@ func (cli *Client) sendContent(
 			return sentUnidentified, err
 		}
 	} else if *response.Status == 404 {
+		unlock := cli.sessionLock.WithLock(recipient)
 		err = cli.Store.ACISessionStore.RemoveAllSessionsForServiceID(ctx, recipient)
+		unlock()
 		if err != nil {
 			log.Err(err).Msg("Failed to remove sessions after 404")
 		}
@@ -1081,23 +1157,23 @@ type MultiRecipient200Response struct {
 	NeedsSync bool                    `json:"needsSync"`
 }
 
-func (cli *Client) handleSingleRecipient409410Response(ctx context.Context, recipient libsignalgo.ServiceID, response *signalpb.WebSocketResponseMessage) error {
+func (cli *Client) handleSingleRecipient409410Response(ctx context.Context, recipient libsignalgo.ServiceID, response *signalpb.WebSocketResponseMessage, groupID *libsignalgo.GroupIdentifier) error {
 	var body SingleRecipient409410Response
 	err := json.Unmarshal(response.Body, &body)
 	if err != nil {
 		return fmt.Errorf("failed to unmarshal error response body: %w", err)
 	}
-	return cli.handle409410(ctx, recipient, body)
+	return cli.handle409410(ctx, recipient, body, groupID)
 }
 
-func (cli *Client) handleMultiRecipient409410Response(ctx context.Context, response *signalpb.WebSocketResponseMessage) error {
+func (cli *Client) handleMultiRecipient409410Response(ctx context.Context, response *signalpb.WebSocketResponseMessage, groupID *libsignalgo.GroupIdentifier) error {
 	var body []MultiRecipient409410Response
 	err := json.Unmarshal(response.Body, &body)
 	if err != nil {
 		return fmt.Errorf("failed to unmarshal error response body: %w", err)
 	}
 	for _, recipientBody := range body {
-		err = cli.handle409410(ctx, recipientBody.UUID, recipientBody.Devices)
+		err = cli.handle409410(ctx, recipientBody.UUID, recipientBody.Devices, groupID)
 		if err != nil {
 			return err
 		}
@@ -1105,7 +1181,7 @@ func (cli *Client) handleMultiRecipient409410Response(ctx context.Context, respo
 	return nil
 }
 
-func (cli *Client) handle409410(ctx context.Context, recipient libsignalgo.ServiceID, body SingleRecipient409410Response) error {
+func (cli *Client) handle409410(ctx context.Context, recipient libsignalgo.ServiceID, body SingleRecipient409410Response, groupID *libsignalgo.GroupIdentifier) error {
 	log := zerolog.Ctx(ctx)
 	if body.StaleDevices != nil {
 		log.Debug().Uints("stale_devices", body.StaleDevices).Msg("stale devices found in 410 response")
@@ -1114,11 +1190,13 @@ func (cli *Client) handle409410(ctx context.Context, recipient libsignalgo.Servi
 			if err != nil {
 				return fmt.Errorf("failed to get address for stale device %s:%d: %w", recipient, staleDevice, err)
 			}
+			unlock := cli.sessionLock.WithLock(recipient)
 			err = cli.Store.ACISessionStore.RemoveSession(ctx, recipientAddr)
+			unlock()
 			if err != nil {
 				return fmt.Errorf("failed to remove session for stale device %s:%d: %w", recipient, staleDevice, err)
 			}
-			err = cli.FetchAndProcessPreKey(ctx, recipient, int(staleDevice))
+			err = cli.fetchAndProcessPreKey(ctx, recipient, int(staleDevice), groupID)
 			if err != nil {
 				return fmt.Errorf("failed to fetch and process prekey for stale device %s:%d: %w", recipient, staleDevice, err)
 			}
@@ -1127,7 +1205,7 @@ func (cli *Client) handle409410(ctx context.Context, recipient libsignalgo.Servi
 	if body.MissingDevices != nil {
 		log.Debug().Uints("missing_devices", body.MissingDevices).Msg("missing devices found in 409 response")
 		for _, missingDevice := range body.MissingDevices {
-			err := cli.FetchAndProcessPreKey(ctx, recipient, int(missingDevice))
+			err := cli.fetchAndProcessPreKey(ctx, recipient, int(missingDevice), groupID)
 			if err != nil {
 				return fmt.Errorf("failed to fetch and process prekey for missing device %s:%d: %w", recipient, missingDevice, err)
 			}
@@ -1140,7 +1218,9 @@ func (cli *Client) handle409410(ctx context.Context, recipient libsignalgo.Servi
 			if err != nil {
 				return fmt.Errorf("failed to get address for extra device %s:%d: %w", recipient, extraDevice, err)
 			}
+			unlock := cli.sessionLock.WithLock(recipient)
 			err = cli.Store.ACISessionStore.RemoveSession(ctx, recipientAddr)
+			unlock()
 			if err != nil {
 				return fmt.Errorf("failed to remove session for extra device %s:%d: %w", recipient, extraDevice, err)
 			}

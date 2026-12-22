@@ -24,6 +24,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,15 +41,11 @@ import (
 
 const SenderKeyMaxAge = 14 * 24 * time.Hour
 
-type contextKey int
-
-const (
-	contextKeyEncryptionLock contextKey = iota
-)
+const groupFanoutConcurrency = 16
 
 func (cli *Client) ResetSenderKey(ctx context.Context, groupID types.GroupIdentifier) (uuid.UUID, error) {
-	cli.encryptionLock.Lock()
-	defer cli.encryptionLock.Unlock()
+	unlock := cli.groupSendLock.WithLock(groupID)
+	defer unlock()
 	info, err := cli.Store.SenderKeyStore.GetSenderKeyInfo(ctx, groupID)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("failed to get sender key info: %w", err)
@@ -81,22 +78,34 @@ func (cli *Client) sendToGroupWithSenderKey(
 		return nil, fmt.Errorf("failed to get own address: %w", err)
 	}
 	log := zerolog.Ctx(ctx)
+	isTyping := content.GetTypingMessage() != nil
+	groupIDStr := types.GroupIdentifier(groupID.String())
 
-	cli.encryptionLock.Lock()
+	unlock := cli.groupSendLock.WithLock(groupIDStr)
 	unlocked := false
 	doUnlock := func() {
 		if !unlocked {
 			unlocked = true
-			cli.encryptionLock.Unlock()
+			unlock()
 		}
 	}
 	defer doUnlock()
-	ctx = context.WithValue(ctx, contextKeyEncryptionLock, true)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
 	result := &GroupMessageSendResult{
 		SuccessfullySentTo: make([]SuccessfulSendResult, 0),
 		FailedToSendTo:     make([]FailedSendResult, 0),
 	}
-	groupIDStr := types.GroupIdentifier(groupID.String())
+
+	ski, err := cli.Store.SenderKeyStore.GetSenderKeyInfo(ctx, groupIDStr)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get sender key info: %w", err)
+	}
+	if isTyping && (ski == nil || time.Since(ski.CreatedAt) > SenderKeyMaxAge) {
+		return result, nil
+	}
 
 	if retries == 0 {
 		for _, recipientID := range allRecipients {
@@ -104,16 +113,16 @@ func (cli *Client) sendToGroupWithSenderKey(
 		}
 	}
 
-	deviceIDs, senderKeyRecipients, fallbackRecipients := cli.getDevicesIDs(ctx, allRecipients, sec, result)
+	deviceIDs, senderKeyRecipients, fallbackRecipients, err := cli.getDevicesIDs(ctx, groupID, allRecipients, sec, result, isTyping)
+	if err != nil {
+		return nil, err
+	}
 	if len(senderKeyRecipients) == 0 {
 		doUnlock()
 		log.Debug().Msg("No sender key recipients, falling back to normal send")
-		return cli.sendToGroup(ctx, allRecipients, content, messageTimestamp, result, groupID)
+		return cli.sendToGroup(ctx, fallbackRecipients, content, messageTimestamp, result, groupID)
 	}
-	ski, err := cli.Store.SenderKeyStore.GetSenderKeyInfo(ctx, groupIDStr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get sender key info: %w", err)
-	} else if ski == nil || time.Since(ski.CreatedAt) > SenderKeyMaxAge {
+	if ski == nil || time.Since(ski.CreatedAt) > SenderKeyMaxAge {
 		if ski != nil && time.Since(ski.CreatedAt) > SenderKeyMaxAge {
 			log.Debug().Any("old_sender_key_info", ski).Msg("Sender key expired, creating new one")
 			err = cli.Store.SenderKeyStore.DeleteSenderKey(ctx, myAddress, ski.DistributionID)
@@ -132,6 +141,9 @@ func (cli *Client) sendToGroupWithSenderKey(
 		log.Debug().Any("sender_key_info", ski).Msg("Reusing existing sender key")
 	}
 	xak, devicesAddedTo, removedDevices := diffRecipients(ski.SharedWith, deviceIDs)
+	if isTyping && (len(removedDevices) > 0 || len(devicesAddedTo) > 0) {
+		return result, nil
+	}
 	if len(removedDevices) > 0 {
 		log.Debug().
 			Any("removed_devices", removedDevices).
@@ -155,26 +167,67 @@ func (cli *Client) sendToGroupWithSenderKey(
 		if err != nil {
 			return nil, fmt.Errorf("failed to serialize sender key distribution message: %w", err)
 		}
-		var needsRetry bool
+		var (
+			mu         sync.Mutex
+			wg         sync.WaitGroup
+			needsRetry bool
+			fatalErr   error
+			sem        = make(chan struct{}, groupFanoutConcurrency)
+		)
 		for _, recipient := range devicesAddedTo {
-			log := log.With().Str("subaction", "skdm").Stringer("recipient_id", recipient).Logger()
-			_, err = cli.sendContent(log.WithContext(ctx), recipient, messageTimestamp, &signalpb.Content{
-				SenderKeyDistributionMessage: skdmBytes,
-			}, 0, true, groupID, nil)
-			if errors.Is(err, ErrDevicesChanged) || errors.Is(err, ErrUnregisteredUser) {
-				log.Warn().Err(err).Msg("Failed to send sender key distribution message due to device changes, will retry")
-				needsRetry = true
-			} else if err != nil {
-				log.Err(err).Msg("Failed to send sender key distribution message")
-				fallbackRecipients = append(fallbackRecipients, recipient)
-				delete(deviceIDs, recipient)
-				senderKeyRecipients = slices.DeleteFunc(senderKeyRecipients, func(tuple store.SessionAddressTuple) bool {
-					return tuple.ServiceID == recipient
-				})
-			} else {
-				log.Debug().Msg("Successfully sent sender key distribution message")
-				ski.SharedWith[recipient] = deviceIDs[recipient].DeviceIDs
+			mu.Lock()
+			stopped := fatalErr != nil || ctx.Err() != nil
+			mu.Unlock()
+			if stopped {
+				break
 			}
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(recipient libsignalgo.ServiceID) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				rlog := log.With().Str("subaction", "skdm").Stringer("recipient_id", recipient).Logger()
+				_, sendErr := cli.sendContent(rlog.WithContext(ctx), recipient, messageTimestamp, &signalpb.Content{
+					SenderKeyDistributionMessage: skdmBytes,
+				}, 0, true, groupID, nil)
+				mu.Lock()
+				defer mu.Unlock()
+				if errors.Is(sendErr, web.ErrWebsocketClosed) || ctx.Err() != nil {
+					if fatalErr == nil {
+						fatalErr = sendErr
+						if fatalErr == nil {
+							fatalErr = ctx.Err()
+						}
+					}
+					return
+				}
+				if errors.Is(sendErr, ErrDevicesChanged) || errors.Is(sendErr, ErrUnregisteredUser) {
+					rlog.Warn().Err(sendErr).Msg("Failed to send sender key distribution message due to device changes, will retry")
+					needsRetry = true
+				} else if sendErr != nil {
+					rlog.Err(sendErr).Msg("Failed to send sender key distribution message")
+					fallbackRecipients = append(fallbackRecipients, recipient)
+					delete(deviceIDs, recipient)
+					senderKeyRecipients = slices.DeleteFunc(senderKeyRecipients, func(tuple store.SessionAddressTuple) bool {
+						return tuple.ServiceID == recipient
+					})
+				} else {
+					rlog.Debug().Msg("Successfully sent sender key distribution message")
+					ski.SharedWith[recipient] = deviceIDs[recipient].DeviceIDs
+				}
+			}(recipient)
+		}
+		wg.Wait()
+		if fatalErr != nil || ctx.Err() != nil {
+			if len(ski.SharedWith) > 0 && ctx.Err() == nil {
+				if putErr := cli.Store.SenderKeyStore.PutSenderKeyInfo(ctx, groupIDStr, ski); putErr != nil {
+					log.Err(putErr).Msg("Failed to save partial sender key info")
+				}
+			}
+			if fatalErr != nil {
+				return nil, fatalErr
+			}
+			return nil, ctx.Err()
 		}
 		err = cli.Store.SenderKeyStore.PutSenderKeyInfo(ctx, groupIDStr, ski)
 		if err != nil {
@@ -183,6 +236,11 @@ func (cli *Client) sendToGroupWithSenderKey(
 		if needsRetry {
 			doUnlock()
 			return cli.sendToGroupWithSenderKey(ctx, groupID, allRecipients, sec, content, messageTimestamp, retries+1)
+		}
+		if len(senderKeyRecipients) == 0 {
+			doUnlock()
+			log.Debug().Msg("No sender key recipients left after SKDM, falling back to normal send")
+			return cli.sendToGroup(ctx, fallbackRecipients, content, messageTimestamp, result, groupID)
 		}
 	}
 	ssCiphertext, err := cli.encryptWithSenderKey(ctx, groupID, ski.DistributionID, myAddress, senderKeyRecipients, content)
@@ -222,7 +280,7 @@ func (cli *Client) sendToGroupWithSenderKey(
 	}
 	path := fmt.Sprintf(
 		"/v1/messages/multi_recipient?ts=%d&urgent=%t&online=%t",
-		messageTimestamp, isUrgent(content), content.GetTypingMessage() != nil,
+		messageTimestamp, isUrgent(content), isTyping,
 	)
 	log.Debug().
 		Any("recipients", ski.SharedWith).
@@ -244,7 +302,9 @@ func (cli *Client) sendToGroupWithSenderKey(
 			Msg("Got successful multi-recipient send response")
 		for serviceID := range deviceIDs {
 			if slices.Contains(respData.UUIDs404, serviceID) {
+				unlockSess := cli.sessionLock.WithLock(serviceID)
 				err = cli.Store.ACISessionStore.RemoveAllSessionsForServiceID(ctx, serviceID)
+				unlockSess()
 				if err != nil {
 					log.Err(err).Stringer("recipient_id", serviceID).
 						Msg("Failed to remove sessions after 404")
@@ -273,7 +333,7 @@ func (cli *Client) sendToGroupWithSenderKey(
 	case 409, 410:
 		log.Warn().Uint32("status_code", resp.GetStatus()).
 			Msg("Multi-recipient send failed due to outdated device list, refreshing and retrying")
-		err = cli.handleMultiRecipient409410Response(ctx, resp)
+		err = cli.handleMultiRecipient409410Response(ctx, resp, groupID)
 		if err != nil {
 			return nil, err
 		}
@@ -377,72 +437,81 @@ type senderKeySendMeta struct {
 
 func (cli *Client) getDevicesIDs(
 	ctx context.Context,
+	groupID *libsignalgo.GroupIdentifier,
 	recipients []libsignalgo.ServiceID,
 	sendEndorsement SendEndorsementCache,
 	result *GroupMessageSendResult,
+	skipKeyFetch bool,
 ) (
 	map[libsignalgo.ServiceID]senderKeySendMeta,
 	[]store.SessionAddressTuple,
 	[]libsignalgo.ServiceID,
+	error,
 ) {
 	log := zerolog.Ctx(ctx)
 	out := make(map[libsignalgo.ServiceID]senderKeySendMeta)
 	senderKeyRecipients := make([]store.SessionAddressTuple, 0, len(recipients))
 	fallbackRecipients := make([]libsignalgo.ServiceID, 0)
+	type keyFetchCandidate struct {
+		recipient libsignalgo.ServiceID
+		accessKey *libsignalgo.AccessKey
+	}
+	var needKeys []keyFetchCandidate
 	for _, recipient := range recipients {
 		if recipient == cli.Store.ACIServiceID() {
 			// We'll send a sync copy to ourselves, not sender key and no need to include in fallback recipients either
 			continue
 		}
-		fallbackRecipients = append(fallbackRecipients, recipient)
+		if cli.Store.RecipientStore.IsUnregistered(ctx, recipient) {
+			result.FailedToSendTo = append(result.FailedToSendTo, FailedSendResult{
+				Recipient: recipient,
+				Error:     fmt.Errorf("%w (cached)", ErrUnregisteredUser),
+			})
+			continue
+		}
 		if recipient.Type != libsignalgo.ServiceIDTypeACI {
+			fallbackRecipients = append(fallbackRecipients, recipient)
 			continue
 		}
 		_, hasEndorsement := sendEndorsement.MemberEndorsements[recipient]
 		if !hasEndorsement {
+			fallbackRecipients = append(fallbackRecipients, recipient)
 			continue
 		}
-		profileKey, err := cli.Store.RecipientStore.LoadProfileKey(ctx, recipient.UUID)
-		if err != nil {
-			log.Err(err).Stringer("recipient_id", recipient.UUID).Msg("Failed to get profile key")
-			continue
-		} else if profileKey == nil {
-			log.Debug().Stringer("recipient_id", recipient.UUID).Msg("No profile key for recipient")
-			continue
-		}
-		accessKey, err := profileKey.DeriveAccessKey()
-		if err != nil {
-			log.Err(err).Stringer("recipient_id", recipient.UUID).Msg("Failed to derive access key")
-			continue
-		}
-		sessions, err := cli.Store.ACISessionStore.AllSessionsForServiceID(ctx, recipient)
-		if err == nil && len(sessions) == 0 {
-			// No sessions, make one with prekey
-			err = cli.FetchAndProcessPreKey(ctx, recipient, -1)
-			if errors.Is(err, ErrUnregisteredUser) {
-				fallbackRecipients = fallbackRecipients[:len(fallbackRecipients)-1]
-				result.FailedToSendTo = append(result.FailedToSendTo, FailedSendResult{
-					Recipient: recipient,
-					Error:     err,
-				})
-				log.Debug().
-					Stringer("recipient_id", recipient).
-					Msg("Recipient is not registered, won't try to send")
+		var accessKey *libsignalgo.AccessKey
+		if sendEndorsement.SendEndorsement == nil {
+			profileKey, err := cli.Store.RecipientStore.LoadProfileKey(ctx, recipient.UUID)
+			if err != nil {
+				log.Err(err).Stringer("recipient_id", recipient.UUID).Msg("Failed to get profile key")
+				fallbackRecipients = append(fallbackRecipients, recipient)
 				continue
-			} else if err != nil {
-				log.Warn().Err(err).Stringer("recipient_id", recipient.UUID).Msg("Failed to fetch keys for recipient")
+			} else if profileKey == nil {
+				log.Debug().Stringer("recipient_id", recipient.UUID).Msg("No profile key for recipient")
+				fallbackRecipients = append(fallbackRecipients, recipient)
 				continue
 			}
-			sessions, err = cli.Store.ACISessionStore.AllSessionsForServiceID(ctx, recipient)
+			accessKey, err = profileKey.DeriveAccessKey()
+			if err != nil {
+				log.Err(err).Stringer("recipient_id", recipient.UUID).Msg("Failed to derive access key")
+				fallbackRecipients = append(fallbackRecipients, recipient)
+				continue
+			}
 		}
+
+		sessions, err := cli.Store.ACISessionStore.AllSessionsForServiceID(ctx, recipient)
 		if err != nil {
 			log.Err(err).Stringer("recipient_id", recipient.UUID).Msg("Failed to get sessions for recipient")
-			continue
-		} else if len(sessions) == 0 {
-			log.Debug().Stringer("recipient_id", recipient.UUID).Msg("No sessions for recipient after fetching keys")
+			fallbackRecipients = append(fallbackRecipients, recipient)
 			continue
 		}
-		fallbackRecipients = fallbackRecipients[:len(fallbackRecipients)-1]
+		if len(sessions) == 0 {
+			if skipKeyFetch {
+				fallbackRecipients = append(fallbackRecipients, recipient)
+				continue
+			}
+			needKeys = append(needKeys, keyFetchCandidate{recipient: recipient, accessKey: accessKey})
+			continue
+		}
 		out[recipient] = senderKeySendMeta{
 			DeviceIDs: exslices.CastFunc(sessions, func(from store.SessionAddressTuple) int {
 				return from.DeviceID
@@ -451,5 +520,86 @@ func (cli *Client) getDevicesIDs(
 		}
 		senderKeyRecipients = append(senderKeyRecipients, sessions...)
 	}
-	return out, senderKeyRecipients, fallbackRecipients
+
+	if len(needKeys) > 0 {
+		type keyFetchResult struct {
+			candidate keyFetchCandidate
+			err       error
+		}
+		results := make([]keyFetchResult, len(needKeys))
+		var (
+			mu       sync.Mutex
+			wg       sync.WaitGroup
+			fatalErr error
+			sem      = make(chan struct{}, groupFanoutConcurrency)
+		)
+		for i, cand := range needKeys {
+			mu.Lock()
+			stopped := fatalErr != nil || ctx.Err() != nil
+			mu.Unlock()
+			if stopped {
+				break
+			}
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(idx int, cand keyFetchCandidate) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				fetchErr := cli.fetchAndProcessPreKey(ctx, cand.recipient, -1, groupID)
+				results[idx] = keyFetchResult{candidate: cand, err: fetchErr}
+				if errors.Is(fetchErr, web.ErrWebsocketClosed) || ctx.Err() != nil {
+					mu.Lock()
+					if fatalErr == nil {
+						fatalErr = fetchErr
+						if fatalErr == nil {
+							fatalErr = ctx.Err()
+						}
+					}
+					mu.Unlock()
+				}
+			}(i, cand)
+		}
+		wg.Wait()
+		if fatalErr != nil {
+			return nil, nil, nil, fatalErr
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+		for _, res := range results {
+			recipient := res.candidate.recipient
+			if errors.Is(res.err, ErrUnregisteredUser) {
+				result.FailedToSendTo = append(result.FailedToSendTo, FailedSendResult{
+					Recipient: recipient,
+					Error:     res.err,
+				})
+				log.Debug().
+					Stringer("recipient_id", recipient).
+					Msg("Recipient is not registered, won't try to send")
+				continue
+			} else if res.err != nil {
+				log.Warn().Err(res.err).Stringer("recipient_id", recipient.UUID).Msg("Failed to fetch keys for recipient")
+				fallbackRecipients = append(fallbackRecipients, recipient)
+				continue
+			}
+			sessions, err := cli.Store.ACISessionStore.AllSessionsForServiceID(ctx, recipient)
+			if err != nil {
+				log.Err(err).Stringer("recipient_id", recipient.UUID).Msg("Failed to get sessions for recipient")
+				fallbackRecipients = append(fallbackRecipients, recipient)
+				continue
+			} else if len(sessions) == 0 {
+				log.Debug().Stringer("recipient_id", recipient.UUID).Msg("No sessions for recipient after fetching keys")
+				fallbackRecipients = append(fallbackRecipients, recipient)
+				continue
+			}
+			out[recipient] = senderKeySendMeta{
+				DeviceIDs: exslices.CastFunc(sessions, func(from store.SessionAddressTuple) int {
+					return from.DeviceID
+				}),
+				AccessKey: res.candidate.accessKey,
+			}
+			senderKeyRecipients = append(senderKeyRecipients, sessions...)
+		}
+	}
+	return out, senderKeyRecipients, fallbackRecipients, nil
 }

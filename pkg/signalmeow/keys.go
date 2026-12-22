@@ -32,6 +32,7 @@ import (
 
 	"go.mau.fi/mautrix-signal/pkg/libsignalgo"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/events"
+	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/store"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/web"
 )
@@ -419,6 +420,15 @@ var (
 )
 
 func (cli *Client) FetchAndProcessPreKey(ctx context.Context, theirServiceID libsignalgo.ServiceID, specificDeviceID int) error {
+	return cli.fetchAndProcessPreKey(ctx, theirServiceID, specificDeviceID, nil)
+}
+
+func (cli *Client) fetchAndProcessPreKey(
+	ctx context.Context,
+	theirServiceID libsignalgo.ServiceID,
+	specificDeviceID int,
+	groupID *libsignalgo.GroupIdentifier,
+) error {
 	if cli.Store.RecipientStore.IsUnregistered(ctx, theirServiceID) {
 		return fmt.Errorf("%w (cached)", ErrUnregisteredUser)
 	}
@@ -431,12 +441,37 @@ func (cli *Client) FetchAndProcessPreKey(ctx context.Context, theirServiceID lib
 	if specificDeviceID >= 0 {
 		deviceIDPath = "/" + fmt.Sprint(specificDeviceID)
 	}
-	// TODO this should be done via the unauthed websocket if possible
 	path := "/v2/keys/" + theirServiceID.String() + deviceIDPath + "?pq=true"
-	resp, err := cli.AuthedWS.SendRequest(ctx, http.MethodGet, path, nil, nil)
-	if err != nil {
-		return fmt.Errorf("error sending request: %w", err)
-	} else if resp.GetStatus() == 404 {
+	var resp *signalpb.WebSocketResponseMessage
+	if theirServiceID.Type == libsignalgo.ServiceIDTypeACI && theirServiceID != cli.Store.ACIServiceID() {
+		if token := cli.groupSendTokenFor(groupID, theirServiceID); token != nil {
+			header := http.Header{}
+			header.Set("Group-Send-Token", token.String())
+			resp, err = cli.UnauthedWS.SendRequest(ctx, http.MethodGet, path, nil, header)
+			if err != nil {
+				return fmt.Errorf("error sending request: %w", err)
+			}
+		}
+		if resp == nil || resp.GetStatus() == 401 {
+			if profileKey, pkErr := cli.ProfileKeyForSignalID(ctx, theirServiceID.UUID); pkErr == nil && profileKey != nil {
+				if accessKey, akErr := profileKey.DeriveAccessKey(); akErr == nil {
+					header := http.Header{}
+					header.Set("Unidentified-Access-Key", accessKey.String())
+					resp, err = cli.UnauthedWS.SendRequest(ctx, http.MethodGet, path, nil, header)
+					if err != nil {
+						return fmt.Errorf("error sending request: %w", err)
+					}
+				}
+			}
+		}
+	}
+	if resp == nil || resp.GetStatus() == 401 {
+		resp, err = cli.AuthedWS.SendRequest(ctx, http.MethodGet, path, nil, nil)
+		if err != nil {
+			return fmt.Errorf("error sending request: %w", err)
+		}
+	}
+	if resp.GetStatus() == 404 {
 		cli.Store.RecipientStore.MarkUnregistered(ctx, theirServiceID, true)
 		return fmt.Errorf("%w (404 while querying keys)", ErrUnregisteredUser)
 	}
@@ -459,6 +494,11 @@ func (cli *Client) FetchAndProcessPreKey(ctx context.Context, theirServiceID lib
 	}
 
 	// Process each prekey in response (should only be one at the moment)
+	type parsedPreKeyBundle struct {
+		bundle  *libsignalgo.PreKeyBundle
+		address *libsignalgo.Address
+	}
+	parsedBundles := make([]parsedPreKeyBundle, 0, len(respData.Devices))
 	for _, d := range respData.Devices {
 		var publicKey *libsignalgo.PublicKey
 		var preKeyID uint32
@@ -527,10 +567,19 @@ func (cli *Client) FetchAndProcessPreKey(ctx context.Context, theirServiceID lib
 		if err != nil {
 			return fmt.Errorf("error creating address: %w", err)
 		}
+		parsedBundles = append(parsedBundles, parsedPreKeyBundle{
+			bundle:  preKeyBundle,
+			address: address,
+		})
+	}
+
+	unlock := cli.sessionLock.WithLock(theirServiceID)
+	defer unlock()
+	for _, item := range parsedBundles {
 		err = libsignalgo.ProcessPreKeyBundle(
 			ctx,
-			preKeyBundle,
-			address,
+			item.bundle,
+			item.address,
 			localAddress,
 			cli.Store.ACISessionStore,
 			cli.Store.ACIIdentityStore,
@@ -540,7 +589,7 @@ func (cli *Client) FetchAndProcessPreKey(ctx context.Context, theirServiceID lib
 		}
 	}
 
-	return err
+	return nil
 }
 
 const (
