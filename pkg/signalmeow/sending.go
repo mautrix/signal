@@ -650,9 +650,20 @@ func (cli *Client) sendToGroup(
 		// Never send typing messages via fallback path
 		return result, nil
 	}
-	for _, recipient := range recipients {
+	var abortedErr error
+	for i, recipient := range recipients {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			abortedErr = ctx.Err()
+			for _, rem := range recipients[i:] {
+				if rem.Type == libsignalgo.ServiceIDTypeACI && rem.UUID == cli.Store.ACI {
+					continue
+				}
+				result.FailedToSendTo = append(result.FailedToSendTo, FailedSendResult{
+					Recipient: rem,
+					Error:     abortedErr,
+				})
+			}
+			break
 		}
 		if recipient.Type == libsignalgo.ServiceIDTypeACI && recipient.UUID == cli.Store.ACI {
 			// Don't send normal DataMessages to ourselves
@@ -663,7 +674,17 @@ func (cli *Client) sendToGroup(
 		sentUnidentified, err := cli.sendContent(ctx, recipient, messageTimestamp, content, 0, true, groupID, nil)
 		if err != nil {
 			if errors.Is(err, web.ErrWebsocketClosed) || ctx.Err() != nil {
-				return nil, err
+				abortedErr = err
+				for _, rem := range recipients[i:] {
+					if rem.Type == libsignalgo.ServiceIDTypeACI && rem.UUID == cli.Store.ACI {
+						continue
+					}
+					result.FailedToSendTo = append(result.FailedToSendTo, FailedSendResult{
+						Recipient: rem,
+						Error:     abortedErr,
+					})
+				}
+				break
 			}
 			result.FailedToSendTo = append(result.FailedToSendTo, FailedSendResult{
 				Recipient: recipient,
@@ -677,6 +698,12 @@ func (cli *Client) sendToGroup(
 			})
 			log.Trace().Msg("Successfully sent to user")
 		}
+	}
+	if abortedErr != nil {
+		if len(result.SuccessfullySentTo) == 0 {
+			return nil, abortedErr
+		}
+		return result, nil
 	}
 
 	cli.sendGroupSyncCopy(ctx, content, messageTimestamp, result, groupID)

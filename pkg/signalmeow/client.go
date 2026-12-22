@@ -46,7 +46,7 @@ type deliveryReceiptKey struct {
 const (
 	deliveryReceiptBatchWait    = 500 * time.Millisecond
 	deliveryReceiptBatchMaxSize = 100
-	deliveryReceiptMaxPending   = 2000
+	deliveryReceiptMaxPending   = 10000
 )
 
 type Client struct {

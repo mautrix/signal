@@ -1282,22 +1282,48 @@ func (cli *Client) deliveryReceiptLoop(ctx context.Context) {
 	}
 }
 
+func (cli *Client) requeueDeliveryReceipts(remaining map[deliveryReceiptKey][]uint64) {
+	cli.deliveryReceiptLock.Lock()
+	defer cli.deliveryReceiptLock.Unlock()
+	for key, timestamps := range remaining {
+		if len(timestamps) == 0 {
+			continue
+		}
+		space := deliveryReceiptMaxPending - cli.deliveryReceiptPending
+		if space <= 0 {
+			break
+		}
+		if len(timestamps) > space {
+			timestamps = timestamps[:space]
+		}
+		cli.deliveryReceiptQueue[key] = append(timestamps, cli.deliveryReceiptQueue[key]...)
+		cli.deliveryReceiptPending += len(timestamps)
+	}
+}
+
 func (cli *Client) flushDeliveryReceipts(ctx context.Context) {
 	batch := cli.popDeliveryReceipts()
-	for key, timestamps := range batch {
-		for len(timestamps) > 0 {
-			if ctx.Err() != nil {
-				return
-			}
-			n := min(len(timestamps), deliveryReceiptBatchMaxSize)
-			err := cli.sendDeliveryReceipts(ctx, timestamps[:n], key.sender, key.groupID)
-			if err != nil {
-				zerolog.Ctx(ctx).Err(err).Stringer("sender", key.sender).Msg("sendDeliveryReceipts error")
-				if errors.Is(err, web.ErrWebsocketClosed) || errors.Is(err, context.Canceled) {
+	for len(batch) > 0 {
+		for key, timestamps := range batch {
+			delete(batch, key)
+			for len(timestamps) > 0 {
+				if ctx.Err() != nil {
+					batch[key] = timestamps
+					cli.requeueDeliveryReceipts(batch)
 					return
 				}
+				n := min(len(timestamps), deliveryReceiptBatchMaxSize)
+				err := cli.sendDeliveryReceipts(ctx, timestamps[:n], key.sender, key.groupID)
+				if err != nil {
+					zerolog.Ctx(ctx).Err(err).Stringer("sender", key.sender).Msg("sendDeliveryReceipts error")
+					if errors.Is(err, web.ErrWebsocketClosed) || errors.Is(err, context.Canceled) {
+						batch[key] = timestamps
+						cli.requeueDeliveryReceipts(batch)
+						return
+					}
+				}
+				timestamps = timestamps[n:]
 			}
-			timestamps = timestamps[n:]
 		}
 	}
 }
@@ -1314,6 +1340,9 @@ func (cli *Client) sendDeliveryReceipts(ctx context.Context, deliveredTimestamps
 		receipt := DeliveredReceiptMessageForTimestamps(deliveredTimestamps)
 		result := cli.sendMessageWithGroup(ctx, libsignalgo.NewACIServiceID(senderUUID), receipt, gidPtr)
 		if !result.WasSuccessful {
+			if result.Error != nil {
+				return fmt.Errorf("failed to send delivery receipts: %w", result.Error)
+			}
 			return fmt.Errorf("failed to send delivery receipts: %v", result)
 		}
 	}
