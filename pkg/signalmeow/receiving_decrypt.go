@@ -209,7 +209,7 @@ func (cli *Client) prekeyDecrypt(
 	}
 
 	plaintext, ciphertextHash, err := cli.bufferedDecryptTxn(ctx, encryptedContent, serverTimestamp, func(ctx context.Context) ([]byte, error) {
-		return libsignalgo.DecryptPreKey(
+		plaintext, err := libsignalgo.DecryptPreKey(
 			ctx,
 			preKeyMessage,
 			sender,
@@ -220,9 +220,12 @@ func (cli *Client) prekeyDecrypt(
 			pks,
 			pks,
 		)
+		if err != nil {
+			cli.logPrekeyDecryptFailure(ctx, err, destination, preKeyMessage, pks)
+		}
+		return plaintext, err
 	})
 	if err != nil {
-		cli.logPrekeyDecryptFailure(ctx, err, destination, preKeyMessage, pks)
 		return nil, fmt.Errorf("failed to decrypt prekey message: %w", err)
 	}
 	content, err := cli.parseDecryptedContent(ctx, plaintext, ciphertextHash)
