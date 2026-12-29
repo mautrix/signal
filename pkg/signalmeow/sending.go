@@ -424,8 +424,8 @@ func syncMessageFromReadReceiptMessage(ctx context.Context, receiptMessage *sign
 	read := []*signalpb.SyncMessage_Read{}
 	for _, timestamp := range receiptMessage.Timestamp {
 		read = append(read, &signalpb.SyncMessage_Read{
-			Timestamp: proto.Uint64(timestamp),
-			SenderAci: proto.String(messageSender.UUID.String()),
+			Timestamp:       proto.Uint64(timestamp),
+			SenderAciBinary: messageSender.UUID[:],
 		})
 	}
 	return WrapSyncMessage(&signalpb.SyncMessage{
