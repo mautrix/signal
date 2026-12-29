@@ -27,6 +27,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/ptr"
 	"go.mau.fi/util/variationselector"
 	"google.golang.org/protobuf/proto"
@@ -375,8 +376,10 @@ func (s *SignalClient) isGroupAdmin(ctx context.Context, portal *bridgev2.Portal
 	return false, nil
 }
 
+const maxReadReceiptsPerMessage = 500
+
 func (s *SignalClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridgev2.MatrixReadReceipt) error {
-	if !receipt.ReadUpTo.After(receipt.LastRead) {
+	if receipt.Receipt.IsThread() || !receipt.ReadUpTo.After(receipt.LastRead) {
 		return nil
 	}
 	if receipt.LastRead.IsZero() {
@@ -389,39 +392,68 @@ func (s *SignalClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bri
 		return nil
 	}
 	messagesToRead := map[uuid.UUID][]uint64{}
+	seen := make(exmaps.Set[networkid.MessageID])
+	var readSyncs []*signalpb.SyncMessage_Read
 	for _, msg := range dbMessages {
+		if isEditStub(msg) || !seen.Add(msg.ID) {
+			continue
+		}
 		userID, timestamp, err := signalid.ParseMessageID(msg.ID)
-		if err != nil {
+		if err != nil || userID == s.Client.Store.ACI {
 			continue
 		}
 		messagesToRead[userID] = append(messagesToRead[userID], timestamp)
+		readSyncs = append(readSyncs, &signalpb.SyncMessage_Read{
+			Timestamp:       proto.Uint64(timestamp),
+			SenderAciBinary: userID[:],
+		})
+	}
+	if len(readSyncs) == 0 {
+		return nil
 	}
 	zerolog.Ctx(ctx).Debug().
 		Any("targets", messagesToRead).
 		Msg("Collected read receipt target messages")
 
-	// TODO send sync message manually containing all read receipts instead of a separate message for each recipient
-
-	for destination, messages := range messagesToRead {
-		// Don't send read receipts for own messages
-		if destination == s.Client.Store.ACI {
-			continue
-		}
-		// Don't use portal.sendSignalMessage because we're sending this straight to
-		// who sent the original message, not the portal's ChatID
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		result := s.Client.SendMessage(ctx, libsignalgo.NewACIServiceID(destination), signalmeow.ReadReceptMessageForTimestamps(messages))
+	for chunk := range slices.Chunk(readSyncs, maxReadReceiptsPerMessage) {
+		sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		result := s.Client.SendMessage(sendCtx, s.Client.Store.ACIServiceID(), signalmeow.WrapSyncMessage(&signalpb.SyncMessage{
+			Read: chunk,
+		}))
 		cancel()
 		if !result.WasSuccessful {
 			zerolog.Ctx(ctx).Err(result.Error).
-				Stringer("destination", destination).
-				Uints64("message_ids", messages).
-				Msg("Failed to send read receipt to Signal")
+				Int("receipt_count", len(chunk)).
+				Msg("Failed to send read receipt sync message to Signal")
 		} else {
 			zerolog.Ctx(ctx).Debug().
-				Stringer("destination", destination).
-				Uints64("message_ids", messages).
-				Msg("Sent read receipt to Signal")
+				Int("receipt_count", len(chunk)).
+				Msg("Sent read receipt sync message to Signal")
+		}
+	}
+
+	if s.Client.Store.AccountRecord != nil && !s.Client.Store.AccountRecord.GetReadReceipts() {
+		return nil
+	}
+
+	for destination, messages := range messagesToRead {
+		// Don't use portal.sendSignalMessage because we're sending this straight to
+		// who sent the original message, not the portal's ChatID
+		for chunk := range slices.Chunk(messages, maxReadReceiptsPerMessage) {
+			sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			result := s.Client.SendMessage(sendCtx, libsignalgo.NewACIServiceID(destination), signalmeow.ReadReceptMessageForTimestamps(chunk))
+			cancel()
+			if !result.WasSuccessful {
+				zerolog.Ctx(ctx).Err(result.Error).
+					Stringer("destination", destination).
+					Uints64("message_ids", chunk).
+					Msg("Failed to send read receipt to Signal")
+			} else {
+				zerolog.Ctx(ctx).Debug().
+					Stringer("destination", destination).
+					Uints64("message_ids", chunk).
+					Msg("Sent read receipt to Signal")
+			}
 		}
 	}
 	return nil

@@ -405,31 +405,19 @@ func syncMessageFromSoloEditMessage(editMessage *signalpb.EditMessage, result Su
 	})
 }
 
-func syncMessageFromReadReceiptMessage(ctx context.Context, receiptMessage *signalpb.ReceiptMessage, messageSender libsignalgo.ServiceID) *signalpb.Content {
-	if messageSender.Type != libsignalgo.ServiceIDTypeACI {
+func syncMessageFromViewedReceiptMessage(receiptMessage *signalpb.ReceiptMessage, messageSender libsignalgo.ServiceID) *signalpb.Content {
+	if messageSender.Type != libsignalgo.ServiceIDTypeACI ||
+		receiptMessage.GetType() != signalpb.ReceiptMessage_VIEWED ||
+		len(receiptMessage.Timestamp) != 1 {
 		return nil
-	}
-	if receiptMessage.GetType() == signalpb.ReceiptMessage_VIEWED && len(receiptMessage.Timestamp) == 1 {
-		return WrapSyncMessage(&signalpb.SyncMessage{
-			Content: &signalpb.SyncMessage_ViewOnceOpen_{
-				ViewOnceOpen: &signalpb.SyncMessage_ViewOnceOpen{
-					SenderAciBinary: messageSender.UUID[:],
-					Timestamp:       proto.Uint64(receiptMessage.Timestamp[0]),
-				},
-			},
-		})
-	} else if receiptMessage.GetType() != signalpb.ReceiptMessage_READ {
-		return nil
-	}
-	read := []*signalpb.SyncMessage_Read{}
-	for _, timestamp := range receiptMessage.Timestamp {
-		read = append(read, &signalpb.SyncMessage_Read{
-			Timestamp: proto.Uint64(timestamp),
-			SenderAci: proto.String(messageSender.UUID.String()),
-		})
 	}
 	return WrapSyncMessage(&signalpb.SyncMessage{
-		Read: read,
+		Content: &signalpb.SyncMessage_ViewOnceOpen_{
+			ViewOnceOpen: &signalpb.SyncMessage_ViewOnceOpen{
+				SenderAciBinary: messageSender.UUID[:],
+				Timestamp:       proto.Uint64(receiptMessage.Timestamp[0]),
+			},
+		},
 	})
 }
 
@@ -702,7 +690,7 @@ func (cli *Client) sendGroupSyncCopy(
 	}
 }
 
-func (cli *Client) sendSyncCopy(ctx context.Context, rawContent *signalpb.Content, messageTS uint64, result *SuccessfulSendResult) bool {
+func (cli *Client) sendSyncCopy(ctx context.Context, rawContent *signalpb.Content, messageTS uint64, result *SuccessfulSendResult) error {
 	var syncContent *signalpb.Content
 	switch content := rawContent.Content.(type) {
 	case *signalpb.Content_DataMessage:
@@ -710,19 +698,18 @@ func (cli *Client) sendSyncCopy(ctx context.Context, rawContent *signalpb.Conten
 	case *signalpb.Content_EditMessage:
 		syncContent = syncMessageFromSoloEditMessage(content.EditMessage, *result)
 	case *signalpb.Content_ReceiptMessage:
-		syncContent = syncMessageFromReadReceiptMessage(ctx, content.ReceiptMessage, result.Recipient)
+		syncContent = syncMessageFromViewedReceiptMessage(content.ReceiptMessage, result.Recipient)
 	case *signalpb.Content_SyncMessage:
 		syncContent = rawContent
 	}
-	if syncContent != nil {
-		_, selfSendErr := cli.sendContent(ctx, cli.Store.ACIServiceID(), messageTS, syncContent, 0, true, nil, nil)
-		if selfSendErr != nil {
-			zerolog.Ctx(ctx).Err(selfSendErr).Msg("Failed to send sync message to myself")
-		} else {
-			return true
-		}
+	if syncContent == nil {
+		return nil
 	}
-	return false
+	_, selfSendErr := cli.sendContent(ctx, cli.Store.ACIServiceID(), messageTS, syncContent, 0, true, nil, nil)
+	if selfSendErr != nil {
+		zerolog.Ctx(ctx).Err(selfSendErr).Msg("Failed to send sync message to myself")
+	}
+	return selfSendErr
 }
 
 func (cli *Client) SendMessage(ctx context.Context, recipientID libsignalgo.ServiceID, content *signalpb.Content) SendMessageResult {
@@ -788,10 +775,7 @@ func (cli *Client) SendMessage(ctx context.Context, recipientID libsignalgo.Serv
 	if recipientData.ProbablyMessageRequest() && isTypingOrReceipt {
 		zerolog.Ctx(ctx).Debug().Msg("Not sending typing/receipt message to recipient as needs PNI signature flag is set")
 		res := SuccessfulSendResult{Recipient: recipientID}
-		if content.GetReceiptMessage().GetType() == signalpb.ReceiptMessage_READ || content.GetReceiptMessage().GetType() == signalpb.ReceiptMessage_VIEWED {
-			// Still send sync messages for read receipts
-			cli.sendSyncCopy(ctx, content, messageTimestamp, &res)
-		}
+		_ = cli.sendSyncCopy(ctx, content, messageTimestamp, &res)
 		return SendMessageResult{WasSuccessful: true, SuccessfulSendResult: res}
 	} else if content.GetTypingMessage() != nil && cli.Store.DeviceData.AccountRecord != nil && !cli.Store.DeviceData.AccountRecord.GetTypingIndicators() {
 		zerolog.Ctx(ctx).Debug().Msg("Not sending typing message as typing indicators are disabled")
@@ -800,8 +784,7 @@ func (cli *Client) SendMessage(ctx context.Context, recipientID libsignalgo.Serv
 	} else if (content.GetReceiptMessage().GetType() == signalpb.ReceiptMessage_READ || content.GetReceiptMessage().GetType() == signalpb.ReceiptMessage_VIEWED) && cli.Store.DeviceData.AccountRecord != nil && !cli.Store.DeviceData.AccountRecord.GetReadReceipts() {
 		zerolog.Ctx(ctx).Debug().Msg("Not sending receipt message as read receipts are disabled")
 		res := SuccessfulSendResult{Recipient: recipientID}
-		// Still send sync messages for read receipts
-		cli.sendSyncCopy(ctx, content, messageTimestamp, &res)
+		_ = cli.sendSyncCopy(ctx, content, messageTimestamp, &res)
 		return SendMessageResult{WasSuccessful: true, SuccessfulSendResult: res}
 	}
 
@@ -811,9 +794,17 @@ func (cli *Client) SendMessage(ctx context.Context, recipientID libsignalgo.Serv
 			Recipient:    recipientID,
 			Unidentified: false,
 		}
-		ok := cli.sendSyncCopy(ctx, content, messageTimestamp, &res)
+		if err := cli.sendSyncCopy(ctx, content, messageTimestamp, &res); err != nil {
+			return SendMessageResult{
+				WasSuccessful: false,
+				FailedSendResult: FailedSendResult{
+					Recipient: recipientID,
+					Error:     err,
+				},
+			}
+		}
 		return SendMessageResult{
-			WasSuccessful:        ok,
+			WasSuccessful:        true,
 			SuccessfulSendResult: res,
 		}
 	}
@@ -849,7 +840,7 @@ func (cli *Client) SendMessage(ctx context.Context, recipientID libsignalgo.Serv
 		}
 	}
 
-	cli.sendSyncCopy(ctx, content, messageTimestamp, &result.SuccessfulSendResult)
+	_ = cli.sendSyncCopy(ctx, content, messageTimestamp, &result.SuccessfulSendResult)
 
 	return result
 }
@@ -859,6 +850,9 @@ func currentMessageTimestamp() uint64 {
 }
 
 func isSyncMessageUrgent(content *signalpb.SyncMessage) bool {
+	if len(content.GetRead()) > 0 {
+		return true
+	}
 	switch content.Content.(type) {
 	case *signalpb.SyncMessage_Request_,
 		*signalpb.SyncMessage_Sent_:
