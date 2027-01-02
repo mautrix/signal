@@ -687,13 +687,13 @@ func (cli *Client) parseGroupResponse(ctx context.Context, response *http.Respon
 	}
 
 	for _, member := range group.Members {
-		err = cli.storeProfileKeyIfMissing(ctx, member.ACI, member.ProfileKey)
+		err = cli.storeProfileKeyIfMissing(ctx, member.ACI, member.ProfileKey, "group state")
 		if err != nil {
 			return nil, fmt.Errorf("failed to store profile key: %w", err)
 		}
 	}
 	for _, requestingMember := range group.RequestingMembers {
-		err = cli.storeProfileKeyIfMissing(ctx, requestingMember.ACI, requestingMember.ProfileKey)
+		err = cli.storeProfileKeyIfMissing(ctx, requestingMember.ACI, requestingMember.ProfileKey, "group state")
 		if err != nil {
 			return nil, fmt.Errorf("failed to store profile key: %w", err)
 		}
@@ -868,7 +868,7 @@ func (cli *Client) decryptGroupChange(
 			GroupMember:        *decryptedMember,
 			JoinFromInviteLink: addMember.JoinFromInviteLink,
 		})
-		err = cli.storeProfileKey(ctx, decryptedMember.ACI, decryptedMember.ProfileKey)
+		err = cli.storeProfileKeyFromGroupChange(ctx, decryptedMember.ACI, decryptedMember.ProfileKey, sourceServiceID, "group add member")
 		if err != nil {
 			log.Err(err).Msg("failed to store profile key")
 			return nil, err
@@ -922,7 +922,7 @@ func (cli *Client) decryptGroupChange(
 			ACI:        *aci,
 			ProfileKey: *profileKey,
 		})
-		err = cli.storeProfileKey(ctx, *aci, *profileKey)
+		err = cli.storeProfileKeyFromGroupChange(ctx, *aci, *profileKey, sourceServiceID, "group modify profile key")
 		if err != nil {
 			log.Err(err).Msg("failed to store profile key")
 			return nil, err
@@ -1013,7 +1013,7 @@ func (cli *Client) decryptGroupChange(
 			return nil, err
 		}
 		decryptedGroupChange.AddRequestingMembers = append(decryptedGroupChange.AddRequestingMembers, decryptedRequestingMember)
-		err = cli.storeProfileKey(ctx, decryptedRequestingMember.ACI, decryptedRequestingMember.ProfileKey)
+		err = cli.storeProfileKeyFromGroupChange(ctx, decryptedRequestingMember.ACI, decryptedRequestingMember.ProfileKey, sourceServiceID, "group join request")
 		if err != nil {
 			log.Err(err).Msg("failed to store profile key")
 			return nil, err

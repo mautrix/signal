@@ -163,17 +163,52 @@ func (cli *Client) storeProfileKey(ctx context.Context, signalID uuid.UUID, prof
 	return nil
 }
 
-func (cli *Client) storeProfileKeyIfMissing(ctx context.Context, signalID uuid.UUID, profileKey libsignalgo.ProfileKey) error {
+func (cli *Client) hasCachedUnauthorizedProfileKey(signalID uuid.UUID, key libsignalgo.ProfileKey) bool {
+	if signalID == uuid.Nil || key.IsEmpty() {
+		return false
+	}
+	cacheKey := signalID.String()
+	cli.ProfileCache.lock.RLock()
+	defer cli.ProfileCache.lock.RUnlock()
+	err, hasErr := cli.ProfileCache.errors[cacheKey]
+	if !hasErr || err == nil || !errors.Is(*err, ErrProfileUnauthorized) {
+		return false
+	}
+	errorKey, hasErrorKey := cli.ProfileCache.errorKeys[cacheKey]
+	return hasErrorKey && errorKey == key
+}
+
+func (cli *Client) storeProfileKeyIfMissing(ctx context.Context, signalID uuid.UUID, profileKey libsignalgo.ProfileKey, source string) error {
+	if profileKey.IsEmpty() {
+		return nil
+	}
 	existing, err := cli.Store.RecipientStore.LoadProfileKey(ctx, signalID)
 	if err != nil {
 		return err
-	} else if !existing.IsEmpty() && *existing != profileKey {
+	} else if !existing.IsEmpty() && *existing != profileKey && !cli.hasCachedUnauthorizedProfileKey(signalID, *existing) {
 		zerolog.Ctx(ctx).Debug().
 			Stringer("profile_aci", signalID).
-			Msg("Ignoring different profile key from group state")
+			Str("source", source).
+			Msg("Ignoring different profile key")
 		return nil
 	}
 	return cli.storeProfileKey(ctx, signalID, profileKey)
+}
+
+func (cli *Client) storeProfileKeyFromGroupChange(
+	ctx context.Context,
+	signalID uuid.UUID,
+	profileKey libsignalgo.ProfileKey,
+	sourceServiceID libsignalgo.ServiceID,
+	source string,
+) error {
+	if profileKey.IsEmpty() {
+		return nil
+	}
+	if sourceServiceID.Type == libsignalgo.ServiceIDTypeACI && signalID == sourceServiceID.UUID {
+		return cli.storeProfileKey(ctx, signalID, profileKey)
+	}
+	return cli.storeProfileKeyIfMissing(ctx, signalID, profileKey, source)
 }
 
 func (cli *Client) dropCachedProfileIfKeyChanged(ctx context.Context, signalID uuid.UUID, currentKey libsignalgo.ProfileKey) {

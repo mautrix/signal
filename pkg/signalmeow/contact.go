@@ -84,6 +84,10 @@ func (cli *Client) fetchContactThenTryAndUpdateWithProfile(ctx context.Context, 
 	}
 	return cli.Store.RecipientStore.LoadAndUpdateRecipient(ctx, aci, uuid.Nil, func(recipient *types.Recipient) (changed bool, err error) {
 		if profile != nil {
+			if !recipient.Profile.Key.IsEmpty() && recipient.Profile.Key != profile.Key {
+				log.Debug().Msg("Profile key changed while fetching profile, discarding stale profile")
+				return
+			}
 			// Don't bother saving every fetched timestamp to the database, but save if anything else changed
 			if !recipient.Profile.Equals(profile) || recipient.Profile.FetchedAt.IsZero() {
 				changed = true

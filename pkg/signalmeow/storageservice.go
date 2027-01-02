@@ -119,8 +119,16 @@ func (cli *Client) processStorageInTxn(ctx context.Context, update *StorageUpdat
 			recipient, err := cli.Store.RecipientStore.LoadAndUpdateRecipient(ctx, aci, pni, func(recipient *types.Recipient) (changed bool, err error) {
 				if len(contact.ProfileKey) == libsignalgo.ProfileKeyLength {
 					newProfileKey := libsignalgo.ProfileKey(contact.ProfileKey)
-					changed = changed || recipient.Profile.Key != newProfileKey
-					recipient.Profile.Key = newProfileKey
+					if !newProfileKey.IsEmpty() {
+						if recipient.Profile.Key.IsEmpty() || (recipient.Profile.Key != newProfileKey && cli.hasCachedUnauthorizedProfileKey(recipient.ACI, recipient.Profile.Key)) {
+							changed = true
+							recipient.Profile.Key = newProfileKey
+						} else if recipient.Profile.Key != newProfileKey {
+							log.Debug().
+								Stringer("profile_aci", recipient.ACI).
+								Msg("Ignoring different profile key from storage service")
+						}
+					}
 				}
 				if recipient.Profile.Name == "" && (contact.GivenName != "" || contact.FamilyName != "") {
 					changed = true
