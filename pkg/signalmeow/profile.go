@@ -163,17 +163,37 @@ func (cli *Client) storeProfileKey(ctx context.Context, signalID uuid.UUID, prof
 	return nil
 }
 
-func (cli *Client) storeProfileKeyIfMissing(ctx context.Context, signalID uuid.UUID, profileKey libsignalgo.ProfileKey) error {
+func (cli *Client) storeProfileKeyIfMissing(ctx context.Context, signalID uuid.UUID, profileKey libsignalgo.ProfileKey, source string) error {
+	if profileKey.IsEmpty() {
+		return nil
+	}
 	existing, err := cli.Store.RecipientStore.LoadProfileKey(ctx, signalID)
 	if err != nil {
 		return err
 	} else if !existing.IsEmpty() && *existing != profileKey {
 		zerolog.Ctx(ctx).Debug().
 			Stringer("profile_aci", signalID).
-			Msg("Ignoring different profile key from group state")
+			Str("source", source).
+			Msg("Ignoring different profile key")
 		return nil
 	}
 	return cli.storeProfileKey(ctx, signalID, profileKey)
+}
+
+func (cli *Client) storeProfileKeyFromGroupChange(
+	ctx context.Context,
+	signalID uuid.UUID,
+	profileKey libsignalgo.ProfileKey,
+	sourceServiceID libsignalgo.ServiceID,
+	source string,
+) error {
+	if profileKey.IsEmpty() {
+		return nil
+	}
+	if sourceServiceID.Type == libsignalgo.ServiceIDTypeACI && signalID == sourceServiceID.UUID {
+		return cli.storeProfileKey(ctx, signalID, profileKey)
+	}
+	return cli.storeProfileKeyIfMissing(ctx, signalID, profileKey, source)
 }
 
 func (cli *Client) dropCachedProfileIfKeyChanged(ctx context.Context, signalID uuid.UUID, currentKey libsignalgo.ProfileKey) {
