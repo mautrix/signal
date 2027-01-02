@@ -120,7 +120,7 @@ func (cli *Client) processStorageInTxn(ctx context.Context, update *StorageUpdat
 				if len(contact.ProfileKey) == libsignalgo.ProfileKeyLength {
 					newProfileKey := libsignalgo.ProfileKey(contact.ProfileKey)
 					if !newProfileKey.IsEmpty() {
-						if recipient.Profile.Key.IsEmpty() {
+						if recipient.Profile.Key.IsEmpty() || (recipient.Profile.Key != newProfileKey && cli.hasCachedUnauthorizedProfileKey(recipient.ACI, recipient.Profile.Key)) {
 							changed = true
 							recipient.Profile.Key = newProfileKey
 						} else if recipient.Profile.Key != newProfileKey {
